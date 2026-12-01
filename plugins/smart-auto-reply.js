@@ -67,7 +67,7 @@
         if (!Array.isArray(char?.history)) return 0;
         let cnt = 0;
         for (const m of char.history) {
-            if (m && m.role === 'assistant' && !m.isThinking && !m.isStatusUpdate) cnt++;
+            if (m && m.role === 'assistant' && !m.isThinking && !m.isStatusUpdate && !m.theaterReading) cnt++;
         }
         return cnt;
     }
@@ -310,7 +310,7 @@
                 if (!Array.isArray(char.history) || char.history.length === 0) continue;
                 if (inFlightPingIds.has(char.id) || callContinuity.busy(char, 'private')) continue;
 
-                const lastMsgTime = char.history[char.history.length - 1]?.timestamp || 0;
+                const lastMsgTime = char.history.findLast(m => !m.theaterReading)?.timestamp || 0;
                 const lastUserTime = getLastUserTimestamp(char);
 
                 // 仅当这个角色自己在预约之后收到了用户发给他的新消息，才作废他自己的旧预约
@@ -372,7 +372,7 @@
                     const intervalMs = (ar.interval || 60) * 60 * 1000;
                     const lastTriggerTime = ar.lastTriggerTime || 0;
                     if (now - lastTriggerTime < intervalMs) continue;
-                    if (now - lastMsgTime > intervalMs) {
+                    if (lastMsgTime > 0 && now - lastMsgTime > intervalMs) {
                         inFlightPingIds.add(char.id);
                         (async () => {
                             try {

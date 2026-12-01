@@ -16,12 +16,13 @@ const tasks = new Map();
 const readingTasks = new Set();
 let pinnedRoles=[], roleId='', draft=draftDefaults(), work=null, presets=[], settings={...apiDefaults}, editor=null, viewEpoch=0, draftTimer=null, apiReturn=false;
 let savedInstructions = [], pendingInstructionId = '';
+let backgroundTarget = '';
 const visible = () => $('main').closest('.screen').classList.contains('active');
 function el(tag, value, attrs={}) { const e=document.createElement(tag); if(value!=null)e.textContent=value; Object.assign(e,attrs); return e; }
 function option(value,label) { return el('option',label,{value}); }
 function button(label,fn) { const b=el('button',label,{type:'button',className:'btn'}); b.addEventListener('click',()=>run(fn)); return b; }
 function run(fn) { Promise.resolve().then(fn).catch(e=>{console.warn('[Theater]',e);showToast(e.message||'小剧场操作失败');}); }
-function status(msg) { $('status').textContent=msg; }
+function status(msg) { $('status').textContent=msg; $('status').hidden=!msg || currentPage() === 'library'; }
 function name(c) { return c.realName || c.name || c.id; }
 function displayName(c) { return c.remarkName || name(c); }
 function owned(id,record) { return record?.kind==='work' && record.characterId===id; }
@@ -33,7 +34,7 @@ async function putOwned(record) { // Check existence atomically with write; no r
 }
 async function saveDraft(id=roleId, data=draft) { if(id && char(id)) await putOwned({id:draftId(id),kind:'draft',characterId:id,data:clone(data),updatedAt:Date.now()}); }
 function scheduleDraft() { const id=roleId, data=clone(draft); clearTimeout(draftTimer); draftTimer=setTimeout(()=>run(()=>saveDraft(id,data)),250); }
-function readDraft() { if(!roleId)return; draft.instruction=$('instruction').value; draft.preset=$('preset').value; draft.count=$('history-count').value;draft.format=$('format').value; draft.font=+$('font').value;draft.line=+$('line').value;draft.paragraph=+$('paragraph').value; }
+function readDraft() { if(!roleId)return; draft.instruction=$('instruction').value; draft.preset=$('preset').value;draft.savedInstruction=$('saved-instruction').value; draft.count=$('history-count').value;draft.format=$('format').value; draft.font=+$('font').value;draft.line=+$('line').value;draft.paragraph=+$('paragraph').value; }
 async function flush() {clearTimeout(draftTimer);readDraft();await saveDraft();}
 async function loadGlobals() { const rows=await table().where('kind').equals('preset').toArray();presets=rows.filter(p=>!p.characterId);settings={...apiDefaults,...(await table().get('settings'))?.data}; }
 function fillPresets() { $('preset').replaceChildren(option('','无预设 · 直接创作'),...presets.map(p=>option(p.id,p.name))); $('preset').value=presets.some(p=>p.id===draft.preset)?draft.preset:''; }
@@ -103,13 +104,155 @@ async function deleteInstruction() {
 function refreshWorlds() { const c=char(roleId), out=$('world-entries');out.replaceChildren(); if(!c)return;const ids=new Set(c.worldBookIds||[]);for(const b of db.worldBooks||[]) {if(b.type==='folder'||typeof b.content!=='string'||b.activation==='off')continue;const bound=ids.has(b.id);if(bound?!draft.context.roleWorld:!draft.context.globalWorld)continue; const l=el('label');const ck=el('input',null,{type:'checkbox',checked:bound?!draft.worldExcluded.includes(b.id):draft.globalIds.includes(b.id)});ck.onchange=()=>{const k=bound?'worldExcluded':'globalIds';const set=new Set(draft[k]);if(bound?!ck.checked:ck.checked)set.add(b.id);else set.delete(b.id);draft[k]=[...set];scheduleDraft();};l.append(ck,document.createTextNode(' '+(b.name||b.title||b.id)));out.append(l);} }
 function showDraft() { fillPresets();$('instruction').value=draft.instruction;$('history-count').value=draft.count;$('format').value=draft.format;$('font').value=draft.font;$('line').value=draft.line;$('paragraph').value=draft.paragraph; const out=$('context');out.replaceChildren();for(const [k,label] of Object.entries(labels)){const l=el('label');const ck=el('input',null,{type:'checkbox',checked:!!draft.context[k]});ck.onchange=()=>{draft.context[k]=ck.checked;refreshWorlds();scheduleDraft();};l.append(ck,document.createTextNode(' '+label));out.append(l);}refreshWorlds();reading(); }
 function reading(){const body=$('body');body.style.fontSize=$('font').value+'px';body.style.lineHeight=$('line').value;body.style.setProperty('--mt-paragraph',$('paragraph').value+'px');}
-function drawBody(body){$('body').replaceChildren(...text(body).split(/\n\s*\n/).map(p=>el('p',p)));}
-function showWork(record) {work=record; $('reader').hidden=!record;$('edit-body').hidden=true;$('body').hidden=false;$('edit').textContent='编辑正文';$('followup').value=''; if(record){$('title').value=record.title;$('favorite').textContent=record.favorite?'取消收藏':'收藏';}renderWork();updateButtons();}
-function updateButtons(){const busy=tasks.has(roleId);$('generate').disabled=busy;$('stop').disabled=!busy;for(const id of ['regenerate','continue','rewrite','edit','delete','favorite','title'])$(id).disabled=busy||!work;
+
+function setPage(page) {
+ const list = page === 'library';
+ $('main').closest('.screen').dataset.theaterPage = page;
+ $('library').hidden = !list;
+ $('library-footer').hidden = !list;
+ $('reader').hidden = list;
+ $('heading').textContent = list ? '小剧场' : (work?.title || '作品');
+ $('main').scrollTop = 0;
+}
+function currentPage() { return $('main').closest('.screen').dataset.theaterPage; }
+function setInstructionMode(saved) {
+ $('saved-picker').hidden = !saved;
+ $('use-saved').setAttribute('aria-pressed', String(saved));
+ $('use-manual').setAttribute('aria-pressed', String(!saved));
+}
+function showComposer(resume) {
+ if (!roleId || tasks.has(roleId)) return;
+ if (!resume) {
+  $('saved-instruction').value = '';
+  updateInstructionControls();
+  $('instruction').value = '';
+ }
+ setInstructionMode(resume && Boolean(selectedInstruction()));
+ $('composer').showModal();
+}
+function showLibrary() {
+ $('reader-menu').close();
+ theaterReader.close();
+ setPage('library');
+ status('');
+ updateButtons();
+}
+function showEdit(active) {
+ $('edit-area').hidden = !active;
+ $('body').hidden = active;
+ if (active) {
+  theaterReader.close();
+  $('edit-body').value = work.body;
+  $('edit-body').focus();
+ }
+}
+const customImage = /^data:image\/(?:jpe?g|png|webp|gif|avif);base64,[a-z0-9+/=\s]+$/i;
+function setImage(target, source) {
+ let url = '';
+ if (typeof source === 'string' && source) {
+  if (customImage.test(source)) url = source;
+  else {
+   try {
+    const parsed = new URL(source, document.baseURI);
+    if (['https:', 'http:', 'blob:'].includes(parsed.protocol)) url = parsed.href;
+   } catch {}
+  }
+ }
+ const image = $(target);
+ image.hidden = !url;
+ if (url) image.src = url;
+ else image.removeAttribute('src');
+ return Boolean(url);
+}
+function appearanceId(id) { return 'appearance:' + id; }
+async function renderAppearance(id) {
+ const role = char(id);
+ if (!role || roleId !== id) return;
+ $('role-name').textContent = displayName(role);
+ $('avatar-fallback').textContent = Array.from(displayName(role))[0] || '·';
+ $('avatar-fallback').hidden = setImage('avatar', role.avatar);
+ setImage('wallpaper', role.chatBg);
+ const record = await table().get(appearanceId(id));
+ if (roleId !== id || !visible()) return;
+ setImage('wallpaper', record?.background || role.chatBg);
+ $('reset-background').disabled = !record;
+}
+async function saveAppearance(id, file) {
+ if (!id || !char(id) || !file) return;
+ if (!/^image\/(?:jpe?g|png|gif|webp|avif)$/i.test(file.type) || file.size > 15 * 1024 * 1024) {
+  throw new Error('请选择不超过 15 MB 的 JPG、PNG、WebP、GIF 或 AVIF 图片');
+ }
+ const background = await compressImage(file, {quality:0.86, maxWidth:1440, maxHeight:720});
+ if (!customImage.test(background)) throw new Error('图片处理失败');
+ await putOwned({id:appearanceId(id), kind:'appearance', characterId:id, background});
+ if (roleId === id) {
+  await renderAppearance(id);
+  $('background-sheet').close();
+ }
+}
+
+function drawBody(body) { theaterReader.preview(text(body), work?.format); }
+function showWork(record) {
+ work = record;
+ if (!record) $('reader-menu').close();
+ setPage(record ? 'reader' : 'library');
+ if (record) {
+  $('title').value = record.title;
+  $('favorite').textContent = record.favorite ? '取消收藏' : '收藏';
+ }
+ showEdit(false);
+ $('followup').value = '';
+ if (record && tasks.get(roleId)?.record.id === record.id) {
+  theaterReader.render(null);
+  drawBody(record.body);
+ } else renderWork();
+ updateButtons();
+}
+function updateButtons() {
+ const busy = tasks.has(roleId);
+ $('generate').disabled = busy;
+ $('new-work').disabled = busy || !roleId;
+ $('stop').hidden = !busy || tasks.get(roleId)?.record.id !== work?.id;
+ $('resume-work').hidden = !busy;
+ $('resume-draft').hidden = !roleId || !draft.instruction.trim() || busy;
+ for (const id of ['regenerate','continue','rewrite','edit','start-edit','delete','favorite','title']) $(id).disabled = busy || !work;
  const reading = work && [...readingTasks].some(key => key.startsWith(work.id + ':'));
  for (const id of ['read-as-owner','read-as-guest','new-note']) $(id).disabled = busy || reading || !work?.body;
 }
-async function refreshLibrary(){const id=roleId,epoch=viewEpoch;if(!id)return;const rows=await table().where('[characterId+kind]').equals([id,'work']).toArray();if(epoch!==viewEpoch||id!==roleId)return;const out=$('works');out.replaceChildren();for(const w of rows.sort((a,b)=>b.updatedAt-a.updatedAt)){if($('favorites').checked&&!w.favorite)continue;const b=button((w.favorite?'★ ':'')+w.title,()=>{if(roleId===id&&!tasks.has(id)){showWork(w);status(w.status==='running'?'上次生成中断，已保留正文':w.status==='partial'?'未完成正文':'');}});b.style.width='100%';const box=el('div',null,{className:'mt-card'});box.append(b,el('small',new Date(w.updatedAt).toLocaleString()+' · '+text(w.body).length+' 字'));out.append(box);}if(!out.childElementCount)out.append(el('small','暂无作品'));}
+async function refreshLibrary() {
+ const id = roleId, epoch = viewEpoch;
+ if (!id) return;
+ const rows = await table().where('[characterId+kind]').equals([id,'work']).toArray();
+ if (epoch !== viewEpoch || id !== roleId) return;
+ const out = $('works');
+ out.replaceChildren();
+ const favorites = $('favorites').checked;
+ $('show-all').setAttribute('aria-pressed', String(!favorites));
+ $('show-favorites').setAttribute('aria-pressed', String(favorites));
+ for (const record of rows.sort((a,b) => b.updatedAt - a.updatedAt)) {
+  if (favorites && !record.favorite) continue;
+  const b = button('', () => {
+   if (roleId !== id) return;
+   const running = tasks.get(id)?.record;
+   const selected = running?.id === record.id ? running : record;
+   showWork(selected);
+   status(selected === running ? '正在生成…' : record.status === 'running' ? '上次生成中断，已保留正文' : record.status === 'partial' ? '未完成正文' : '');
+  });
+  b.className = 'mt-work-row';
+  const icon = el('span',record.favorite ? '☆' : '▱',{className:'mt-work-icon'});
+  const title = el('strong',record.title);
+  const format = {html:'HTML',markdown:'Markdown',text:'纯文本'}[record.format] || '纯文本';
+  const date = new Date(record.updatedAt).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'});
+  const line = el('span',null);
+  line.append(title,el('small',date + ' · ' + format));
+  const next = el('span','›');
+  icon.setAttribute('aria-hidden','true');
+  next.setAttribute('aria-hidden','true');
+  b.append(icon,line,next);
+  out.append(b);
+ }
+ if (!out.childElementCount) out.append(el('p',favorites ? '还没有收藏的作品' : '还没有作品',{className:'mt-empty'}));
+}
 async function selectRole(id) {
  const epoch = ++viewEpoch;
  $('role-panel').hidden = true;
@@ -130,14 +273,13 @@ async function selectRole(id) {
  draft = {...draftDefaults(), ...saved, context:{...defaults, ...saved.context}};
  showDraft();
  fillReaderChoices();
- const instruction = savedInstructions.find(item => item.id === pendingInstructionId);
+ const instruction = savedInstructions.find(item => item.id === (pendingInstructionId || saved.savedInstruction));
  pendingInstructionId = '';
  $('saved-instruction').value = instruction?.id || '';
  updateInstructionControls();
- if (instruction) applyInstruction(instruction);
- const task = tasks.get(id);
- showWork(task?.record || null);
- status(task ? '正在生成…' : '');
+ if (instruction && !saved.instruction) applyInstruction(instruction);
+ showWork(null);
+ status('');
  $('role-panel').hidden = false;
  await refreshLibrary();
 }
@@ -175,6 +317,7 @@ async function open(id = roleId) {
  $('role-name').textContent = displayName(char(id));
  switchScreen('mini-theater-screen');
  if (roleId === id) {
+  showLibrary();
   fillPresets();
   await refreshInstructions();
   refreshWorlds();
@@ -183,6 +326,7 @@ async function open(id = roleId) {
  } else {
   await selectRole(id);
  }
+ await renderAppearance(id);
  renderRoles();
 }
 // SillyTavern presets: preserve original JSON without executing extensions or scripts.
@@ -225,10 +369,10 @@ async function request(a,m,s,p,onChunk,signal){const opts={};if(s.sampling&&p){i
 async function generate(mode='new'){
  const id=roleId,c=char(id);if(!c||tasks.has(id))return;readDraft();const d=clone(draft),prior=work&&clone(work);const instruction=mode==='new'?d.instruction.trim():mode==='regenerate'?prior?.instruction:$('followup').value.trim();if(!instruction&&mode!=='continue')throw new Error('请输入创作指令');if(mode!=='new'&&!owned(id,prior))throw new Error('请先选择作品');
  const record={id:'work:'+uid(),kind:'work',characterId:id,title:mode==='new'?instruction.slice(0,32):prior.title+(mode==='continue'?' · 续篇':mode==='rewrite'?' · 改写':' · 重生成'),instruction:mode==='regenerate'?prior.instruction:instruction,body:mode==='continue'?prior.body+'\n\n':'',favorite:false,status:'running',updatedAt:Date.now(),parentId:prior?.id||null,format:mode==='new'?d.format:(prior?.format||'text'),revision:0};
- const task={record,controller:new AbortController()};tasks.set(id,task);showWork(record);status('正在准备上下文…');updateButtons();let token,saveChain=Promise.resolve(),lastSaved=0,lastPaint=0;const persist=()=>{const snapshot=clone(record);saveChain=saveChain.catch(()=>{}).then(()=>putOwned(snapshot));return saveChain;};
+ const task={record,controller:new AbortController()};tasks.set(id,task);$('composer').close();$('reader-menu').close();showWork(record);status('正在准备上下文…');updateButtons();let token,saveChain=Promise.resolve(),lastSaved=0,lastPaint=0;const persist=()=>{const snapshot=clone(record);saveChain=saveChain.catch(()=>{}).then(()=>putOwned(snapshot));return saveChain;};
  try{await saveDraft(id,d);await loadGlobals();const s=clone(settings),p=presets.find(p=>p.id===d.preset);if(d.preset&&!p)throw new Error('所选预设已删除');const a=resolveApi(c,s);const ctx=await contextFor(c,d);const formatHint=record.format==='html'?'\n输出可单独渲染的 HTML 正文片段，使用语义化段落和标题，不加代码围栏。':record.format==='markdown'?'\n正文用 Markdown 排版。':'';const m=assemble(c,d,p,ctx,(instruction||'')+formatHint,mode==='continue'||mode==='rewrite'?prior.body:'',mode);await persist();if(task.controller.signal.aborted)throw new DOMException('Stopped','AbortError');if(window.MouxiAndroid?.beginManualGeneration){const t='theater-'+uid();if(window.MouxiAndroid.beginManualGeneration(t))token=t;}let received=false;const render=()=>{if(roleId===id&&work?.id===record.id&&visible()){drawBody(record.body);status('正在生成 · '+record.body.length+' 字');}};await request(a,m,s,p,chunk=>{if(!chunk)return;received=true;record.body+=chunk;record.updatedAt=Date.now();const now=Date.now();if(now-lastPaint>90){lastPaint=now;render();}if(now-lastSaved>1500){lastSaved=now;persist().catch(e=>{task.storageError=e;task.controller.abort();});}},task.controller.signal);if(!received)throw new Error('模型未返回正文');record.status='complete';}
  catch(e){record.status='partial';record.error=task.storageError?'保存失败：'+task.storageError.message:task.controller.signal.aborted?'已停止生成':e.message;if(roleId===id&&work?.id===record.id)status(record.error);}
- finally{if(token)try{window.MouxiAndroid.endManualGeneration(token);}catch{}record.updatedAt=Date.now();try{await persist();}catch(e){record.error='保存失败：'+e.message;}tasks.delete(id);if(roleId===id&&work?.id===record.id){renderWork();status(record.error||'生成完成 · '+record.body.length+' 字');updateButtons();await refreshLibrary();}}
+ finally{if(token)try{window.MouxiAndroid.endManualGeneration(token);}catch{}record.updatedAt=Date.now();try{await persist();}catch(e){record.error='保存失败：'+e.message;}tasks.delete(id);if(roleId===id){if(work?.id===record.id){renderWork();status(record.error||'生成完成 · '+record.body.length+' 字');}updateButtons();await refreshLibrary();}}
 }
 async function updateWork(patch) {
  if (!work || tasks.has(roleId)) return;
@@ -236,6 +380,7 @@ async function updateWork(patch) {
 }
 function renderWork() {
  theaterReader.render(work);
+ if (work && currentPage() === 'reader') $('heading').textContent = work.title;
  const versions = work?.versions || [];
  $('versions').replaceChildren(option('', '旧版正文'), ...versions.map(version =>
   option(String(version.revision), '版本 ' + (version.revision + 1))));
@@ -281,9 +426,7 @@ async function saveBody() {
   record.body = next;
   record.revision = (record.revision || 0) + 1;
  });
- $('edit-body').hidden = true;
- $('body').hidden = false;
- $('edit').textContent = '编辑正文';
+ showEdit(false);
 }
 
 async function saveUserNote() {
@@ -467,10 +610,65 @@ async function deleteWork() {
  await refreshLibrary();
 }
 function download(name,body,mime){const blob=new Blob([body],{type:mime});const url=URL.createObjectURL(blob);const a=el('a',null,{href:url,download:name.replace(/[\\/:*?"<>|]/g,'_')});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-function bind(){const on=(id,fn,event='click')=>$(id).addEventListener(event,()=>run(fn));for(const id of ['instruction','preset','history-count','font','line','paragraph','format'])on(id,()=>{readDraft();reading();scheduleDraft();},id==='instruction'||['font','line','paragraph'].includes(id)?'input':'change');on('open-settings',async()=>{await flush();apiReturn=true;switchScreen('api-settings-screen');document.getElementById('api-theater-settings').open=true;document.getElementById('api-theater-settings').scrollIntoView();});on('save-api',async()=>{const max=Number($('max-tokens').value);if(!Number.isInteger(max)||max<1||max>262144)throw new Error('最大 Token 必须在 1–262144 之间');settings={source:$('api-source').value,maxTokens:max,stream:$('stream').checked,sampling:$('use-sampling').checked,reasoning:$('reasoning').value};await table().put({id:'settings',kind:'settings',data:settings,updatedAt:Date.now()});showToast('小剧场 API 配置已保存');});on('import-preset',()=>$('preset-file').click());on('preset-file',async()=>{const f=$('preset-file').files[0];$('preset-file').value='';if(!f)return;if(f.size>10*1024*1024)throw new Error('预设文件超过 10 MB');editor=parsePreset(JSON.parse(await f.text()),f.name);renderEditor();},'change');on('new-preset',()=>{editor={id:'preset:'+uid(),kind:'preset',name:'自定义创作预设',rows:[{identifier:'custom-'+uid(),name:'创作要求',role:'system',enabled:true,content:'',marker:'',depth:null}],warnings:[],updatedAt:Date.now()};renderEditor();});on('generate',()=>generate());on('regenerate',()=>generate('regenerate'));on('continue',()=>generate('continue'));on('rewrite',()=>generate('rewrite'));on('stop',()=>tasks.get(roleId)?.controller.abort());on('favorites',refreshLibrary,'change');on('title',()=>updateWork({title:$('title').value.trim()||'未命名作品'}),'change');on('favorite',async()=>{await updateWork({favorite:!work.favorite});$('favorite').textContent=work?.favorite?'取消收藏':'收藏';});on('edit',async()=>{if(!work)return;if($('edit-body').hidden){$('edit-body').value=work.body;$('edit-body').hidden=false;$('body').hidden=true;$('edit').textContent='保存正文';}else{await saveBody();}});on('copy',async()=>{if(!work)return;await navigator.clipboard.writeText(work.body);showToast('已复制全文');});on('txt',()=>work&&download(work.title+'.txt',work.body,'text/plain;charset=utf-8'));on('md',()=>work&&download(work.title+'.md','# '+work.title+'\n\n'+work.body,'text/markdown;charset=utf-8'));on('delete',deleteWork);
+
+function mountPixelView(on) {
+ on('back', async () => {
+  if (currentPage() === 'reader') {
+   showLibrary();
+   return;
+  }
+  const lastRole = roleId;
+  switchScreen('chat-room-screen');
+  await flush();
+  if (roleId === lastRole) updateButtons();
+ });
+ on('more', () => $(currentPage() === 'reader' ? 'reader-menu' : 'library-menu').showModal());
+ on('new-work', () => showComposer(false));
+ on('resume-draft', () => showComposer(true));
+ on('resume-work', () => {
+  const task = tasks.get(roleId);
+  if (task) { showWork(task.record); status('正在生成…'); }
+ });
+ on('show-all', async () => { $('favorites').checked = false; await refreshLibrary(); });
+ on('show-favorites', async () => { $('favorites').checked = true; await refreshLibrary(); });
+ on('use-saved', () => setInstructionMode(true));
+ on('use-manual', () => {
+  $('saved-instruction').value = '';
+  updateInstructionControls();
+  setInstructionMode(false);
+ });
+ on('start-edit', () => {
+  if (!work || tasks.has(roleId)) return;
+  $('reader-menu').close();
+  showEdit(true);
+ });
+ on('cancel-edit', () => showEdit(false));
+ on('background', () => $('background-sheet').showModal());
+ on('background-menu', () => { $('library-menu').close(); $('background-sheet').showModal(); });
+ on('pick-background', () => { backgroundTarget = roleId; $('background-file').click(); });
+ on('background-file', async () => {
+  const file = $('background-file').files[0];
+  const id = backgroundTarget;
+  $('background-file').value = '';
+  backgroundTarget = '';
+  await saveAppearance(id, file);
+ }, 'change');
+ on('reset-background', async () => {
+  const id = roleId;
+  await table().delete(appearanceId(id));
+  if (roleId === id) { await renderAppearance(id); $('background-sheet').close(); }
+ });
+ $('composer').addEventListener('close', () => run(async () => { await flush(); updateButtons(); }));
+ for (const control of $('main').closest('.screen').querySelectorAll('[data-mt-close]')) {
+  control.addEventListener('click', () => control.closest('dialog').close());
+ }
+}
+
+function bind(){const on=(id,fn,event='click')=>$(id).addEventListener(event,()=>run(fn));for(const id of ['instruction','preset','history-count','font','line','paragraph','format'])on(id,()=>{readDraft();reading();scheduleDraft();},id==='instruction'||['font','line','paragraph'].includes(id)?'input':'change');on('open-settings',async()=>{await flush();$('composer').close();apiReturn=true;switchScreen('api-settings-screen');document.getElementById('api-theater-settings').open=true;document.getElementById('api-theater-settings').scrollIntoView();});on('save-api',async()=>{const max=Number($('max-tokens').value);if(!Number.isInteger(max)||max<1||max>262144)throw new Error('最大 Token 必须在 1–262144 之间');settings={source:$('api-source').value,maxTokens:max,stream:$('stream').checked,sampling:$('use-sampling').checked,reasoning:$('reasoning').value};await table().put({id:'settings',kind:'settings',data:settings,updatedAt:Date.now()});showToast('小剧场 API 配置已保存');});on('import-preset',()=>$('preset-file').click());on('preset-file',async()=>{const f=$('preset-file').files[0];$('preset-file').value='';if(!f)return;if(f.size>10*1024*1024)throw new Error('预设文件超过 10 MB');editor=parsePreset(JSON.parse(await f.text()),f.name);renderEditor();},'change');on('new-preset',()=>{editor={id:'preset:'+uid(),kind:'preset',name:'自定义创作预设',rows:[{identifier:'custom-'+uid(),name:'创作要求',role:'system',enabled:true,content:'',marker:'',depth:null}],warnings:[],updatedAt:Date.now()};renderEditor();});on('generate',()=>generate());on('regenerate',()=>generate('regenerate'));on('continue',()=>generate('continue'));on('rewrite',()=>generate('rewrite'));on('stop',()=>tasks.get(roleId)?.controller.abort());on('favorites',refreshLibrary,'change');on('title',()=>updateWork({title:$('title').value.trim()||'未命名作品'}),'change');on('favorite',async()=>{await updateWork({favorite:!work.favorite});$('favorite').textContent=work?.favorite?'取消收藏':'收藏';});on('edit',saveBody);on('copy',async()=>{if(!work)return;await navigator.clipboard.writeText(work.body);showToast('已复制全文');});on('txt',()=>work&&download(work.title+'.txt',work.body,'text/plain;charset=utf-8'));on('md',()=>work&&download(work.title+'.md','# '+work.title+'\n\n'+work.body,'text/markdown;charset=utf-8'));on('delete',deleteWork);
  // Existing back button returns from API to the theater when entered there.
- document.addEventListener('click',e=>{if(apiReturn&&e.target.closest('#api-settings-screen .back-btn')){apiReturn=false;e.stopImmediatePropagation();e.preventDefault();run(open);}},true);
+ document.addEventListener('click',e=>{if(apiReturn&&e.target.closest('#api-settings-screen .back-btn')){apiReturn=false;e.stopImmediatePropagation();e.preventDefault();run(async()=>{await open();showComposer(true);});}},true);
  document.addEventListener('visibilitychange',()=>{if(document.hidden&&roleId)run(flush);});
+ mountPixelView(on);
  theaterReader.mount(showToast);
  on('note-save', saveUserNote);
  on('read-as-owner', () => askReader(roleId));
@@ -480,7 +678,7 @@ function bind(){const on=(id,fn,event='click')=>$(id).addEventListener(event,()=
  on('remember-remove', () => setWorkMemory(true));
  on('versions', () => {
   const version = work?.versions?.find(item => String(item.revision) === $('versions').value);
-  if (version) theaterReader.render(work, version);
+  if (version) { $('reader-menu').close(); theaterReader.render(work, version); }
  }, 'change');
  on('back-to-current', renderWork);
  on('html', () => {
@@ -498,7 +696,7 @@ function validateBackup(rows, ids) {
  const seen = new Set();
  return rows.filter(row => {
   if (!row || typeof row.id !== 'string' || seen.has(row.id) ||
-      !['work', 'draft', 'settings', 'preset', 'instruction'].includes(row.kind)) {
+      !['work', 'draft', 'settings', 'preset', 'instruction', 'appearance'].includes(row.kind)) {
    throw new Error('小剧场备份记录无效');
   }
   seen.add(row.id);
@@ -510,6 +708,9 @@ function validateBackup(rows, ids) {
    if (row.kind === 'draft' && (!row.data || row.id !== draftId(row.characterId))) {
     throw new Error('小剧场草稿格式无效');
    }
+  } else if (row.kind === 'appearance') {
+   if (!ids.has(row.characterId)) return false;
+   if (row.id !== appearanceId(row.characterId) || typeof row.background !== 'string' || !customImage.test(row.background)) throw new Error('小剧场背景格式无效');
   } else if (row.kind === 'instruction' && row.characterId) {
    if (!ids.has(row.characterId)) return false;
   } else if (row.characterId) {

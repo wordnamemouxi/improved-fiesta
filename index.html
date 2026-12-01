@@ -14486,6 +14486,7 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 }
 
 </style>
+    <link href="./js/theater-pixel.css?v=20261202" rel="stylesheet">
 </head>
 
 <body>
@@ -15339,17 +15340,67 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
         </main>
     </div>
 
-    <div id="mini-theater-screen" class="screen">
-        <header class="app-header"><button class="back-btn" data-target="chat-room-screen">‹</button><div class="title-container"><h1 class="title">小剧场</h1></div><div class="placeholder"></div></header>
+    <div id="mini-theater-screen" class="screen" data-theater-page="library">
+        <header class="app-header mt-header">
+            <button type="button" class="back-btn mt-icon" id="mt-back" aria-label="返回">‹</button>
+            <h1 id="mt-heading" class="title">小剧场</h1>
+            <button type="button" id="mt-more" class="mt-icon" aria-label="更多操作">···</button>
+        </header>
         <main class="content mt-panel" id="mt-main">
-            <label>已保存的指令<select id="mt-saved-instruction"></select></label>
-            <strong id="mt-role-name"></strong>
-            <details id="mt-pin-settings"><summary id="mt-pin-summary">置顶阅读角色</summary><div id="mt-pin-list"></div></details>
             <div id="mt-role-panel" hidden>
+                <section id="mt-library">
+                    <div class="mt-banner">
+                        <img id="mt-wallpaper" alt="" hidden>
+                        <div class="mt-identity"><img id="mt-avatar" alt="" hidden><span id="mt-avatar-fallback" aria-hidden="true"></span><strong id="mt-role-name"></strong></div>
+                        <div class="mt-banner-tools"><span class="mt-pixel-cloud" aria-hidden="true"></span><button type="button" class="mt-icon" id="mt-background" aria-label="更换小剧场背景" title="更换背景">▧</button></div>
+                    </div>
+                    <div class="mt-tabs" aria-label="筛选作品">
+                        <input type="checkbox" id="mt-favorites" hidden>
+                        <button type="button" id="mt-show-all" aria-pressed="true">全部</button>
+                        <button type="button" id="mt-show-favorites" aria-pressed="false">收藏<span class="mt-pixel-star" aria-hidden="true"></span></button>
+                    </div>
+                    <button type="button" id="mt-resume-draft" class="mt-quick-row" hidden>继续草稿 <span aria-hidden="true">›</span></button>
+                    <button type="button" id="mt-resume-work" class="mt-quick-row" hidden>查看正在生成的作品 <span aria-hidden="true">›</span></button>
+                    <div id="mt-works"></div>
+                </section>
+                <section id="mt-reader" hidden>
+                    <div class="mt-reader-meta">
+                        <span id="mt-reading-status" role="status"></span>
+                        <button type="button" id="mt-stop" class="mt-pill" hidden>停止生成</button>
+                    </div>
+                    <div id="mt-status" role="status" aria-live="polite" hidden></div>
+                    <div class="mt-reading-tools">
+                        <button type="button" class="mt-pill" id="mt-new-note" hidden>划线／批注</button>
+                        <button type="button" class="mt-pill" id="mt-back-to-current" hidden>回到当前版</button>
+                        <small id="mt-version-status" role="status"></small>
+                    </div>
+                    <article id="mt-body"></article>
+                    <div id="mt-note-slot"><aside id="mt-note-thread" class="mt-note-thread" aria-label="正文批注" hidden>
+                        <header><span class="mt-pixel-chat" aria-hidden="true"></span><blockquote id="mt-note-quote"></blockquote><button type="button" class="mt-icon" id="mt-close-thread" aria-label="关闭批注">×</button></header>
+                        <div id="mt-note-list"></div>
+                        <button type="button" class="mt-pill" id="mt-open-note-compose">写批注</button><div id="mt-note-compose" hidden>
+                            <label>我的批注<textarea id="mt-note-reply" rows="2" maxlength="500" placeholder="也可以只划线"></textarea></label>
+                            <button type="button" class="btn" id="mt-note-save">保存划线／批注</button>
+                        </div>
+                    </aside>
+                    </div>
+                    <div id="mt-edit-area" hidden>
+                        <label for="mt-edit-body">正文</label><textarea id="mt-edit-body" rows="12"></textarea>
+                        <div class="mt-actions"><button type="button" class="btn" id="mt-cancel-edit">取消</button><button type="button" class="mt-pill" id="mt-edit">保存正文</button></div>
+                    </div>
+                </section>
+            </div>
+        </main>
+        <div class="mt-footer" id="mt-library-footer"><button type="button" class="mt-pill" id="mt-new-work">＋ 新建作品</button></div>
+        <dialog class="mt-sheet mt-panel" id="mt-composer" aria-labelledby="mt-composer-title">
+            <header><h2 id="mt-composer-title">新建作品</h2><button type="button" class="mt-icon" data-mt-close aria-label="关闭新建作品">×</button></header>
+            <div class="mt-tabs" aria-label="创作指令来源"><button type="button" id="mt-use-saved" aria-pressed="false">用已存指令</button><button type="button" id="mt-use-manual" aria-pressed="true">自己写</button></div>
+            <div id="mt-saved-picker" hidden><label for="mt-saved-instruction">已保存的指令</label><select id="mt-saved-instruction"></select></div>
+            <label for="mt-instruction" class="mt-sr-only">本次创作指令</label><textarea id="mt-instruction" rows="4" placeholder="写下场景、视角或一句灵感…"></textarea>
+            <details class="mt-sheet-section"><summary>创作选项</summary>
                 <label>正文格式<select id="mt-format"><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="html">HTML</option></select></label>
                 <label>创作预设<select id="mt-preset"></select></label>
                 <div class="mt-actions"><button type="button" class="btn" id="mt-open-settings">创作设置 / 导入预设</button></div>
-                <label>本次创作指令<textarea id="mt-instruction" rows="5" placeholder="输入剧情、AU、视角、文风或字数要求…"></textarea></label>
                 <details>
                     <summary>保存 / 管理指令</summary>
                     <label>指令名称<input id="mt-instruction-name" type="text" maxlength="80" placeholder="给这条指令起个名字"></label>
@@ -15361,34 +15412,34 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
                     </div>
                 </details>
                 <details><summary>上下文设置</summary><div id="mt-context"></div><label>最近聊天条数<select id="mt-history-count"><option>30</option><option selected>100</option><option>300</option><option value="all">全部</option></select></label><div id="mt-world-entries"></div></details>
-                <div class="mt-actions"><button type="button" class="btn btn-primary" id="mt-generate">生成小剧场</button><button type="button" class="btn" id="mt-stop" disabled>停止生成</button></div>
-                <div id="mt-status" role="status" aria-live="polite"></div>
-                <details id="mt-library"><summary>作品记录 / 收藏</summary><label><input type="checkbox" id="mt-favorites"> 只看收藏</label><div id="mt-works"></div></details>
-                <section id="mt-reader" hidden>
-                    <label>作品标题<input id="mt-title" type="text"></label>
+                
+            </details>
+            <footer><button type="button" class="mt-pill" id="mt-generate">开始生成</button></footer>
+        </dialog>
+        <dialog class="mt-sheet mt-panel" id="mt-library-menu" aria-labelledby="mt-library-menu-title">
+            <header><h2 id="mt-library-menu-title">小剧场设置</h2><button type="button" class="mt-icon" data-mt-close aria-label="关闭设置">×</button></header>
+            <button type="button" class="btn" id="mt-background-menu">更换横幅背景</button>
+            <details id="mt-pin-settings"><summary id="mt-pin-summary">置顶阅读角色</summary><div id="mt-pin-list"></div></details>
+        </dialog>
+        <dialog class="mt-sheet mt-panel" id="mt-background-sheet" aria-labelledby="mt-background-title">
+            <header><h2 id="mt-background-title">横幅背景</h2><button type="button" class="mt-icon" data-mt-close aria-label="关闭换图">×</button></header>
+            <button type="button" class="btn" id="mt-pick-background">选一张图片</button>
+            <button type="button" class="btn" id="mt-reset-background">跟随聊天背景</button>
+            <input type="file" id="mt-background-file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+        </dialog>
+        <dialog class="mt-sheet mt-panel" id="mt-reader-menu" aria-labelledby="mt-reader-menu-title">
+            <header><h2 id="mt-reader-menu-title">作品操作</h2><button type="button" class="mt-icon" data-mt-close aria-label="关闭作品操作">×</button></header>
+            <label>作品标题<input id="mt-title" type="text"></label>
                     <details><summary>阅读设置</summary><label>字号<input id="mt-font" type="range" min="14" max="28" value="18"></label><label>行距<input id="mt-line" type="range" min="1.4" max="2.8" step="0.1" value="1.9"></label><label>段落间距<input id="mt-paragraph" type="range" min="0" max="32" value="12"></label></details>
-                    <div class="mt-reading-tools">
-                        <button type="button" class="btn" id="mt-new-note">给选中文字划线</button>
-                        <select id="mt-versions" aria-label="旧版正文" hidden></select>
-                        <button type="button" class="btn" id="mt-back-to-current" hidden>回到当前版</button>
-                        <small id="mt-version-status" role="status"></small>
-                    </div>
-                    <article id="mt-body"></article>
-                    <aside id="mt-note-thread" class="mt-note-thread" aria-label="正文批注" hidden>
-                        <header><strong>批注</strong><button type="button" class="btn" id="mt-close-thread">关闭</button></header>
-                        <blockquote id="mt-note-quote"></blockquote>
-                        <div id="mt-note-list"></div>
-                        <div id="mt-note-compose">
-                            <label>我的批注<textarea id="mt-note-reply" rows="2" maxlength="500" placeholder="也可以只划线"></textarea></label>
-                            <button type="button" class="btn" id="mt-note-save">保存划线／批注</button>
-                        </div>
-                    </aside>
-                    <div class="mt-actions">
+                    
+            <select id="mt-versions" aria-label="旧版正文" hidden></select>
+            <button type="button" class="btn" id="mt-start-edit">编辑正文</button>
+            <div class="mt-actions">
                         <button type="button" class="btn" id="mt-read-as-owner">让当前角色读</button>
                         <select id="mt-guest-reader" aria-label="邀请阅读的角色"></select>
                         <button type="button" class="btn" id="mt-read-as-guest">邀请阅读</button>
                     </div>
-                    <div id="mt-reading-status" role="status"></div>
+                    
                     <details id="mt-reading-reactions" hidden><summary>读后感</summary><div id="mt-overall-reactions"></div></details>
                     <details>
                         <summary>加入角色记忆</summary>
@@ -15398,12 +15449,11 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
                             <button type="button" class="btn" id="mt-remember-save">保存到角色记忆</button>
                             <button type="button" class="btn" id="mt-remember-remove">撤销角色记忆</button>
                         </div>
-                    </details><textarea id="mt-edit-body" rows="12" hidden></textarea>
-                    <div class="mt-actions"><button type="button" class="btn" id="mt-regenerate">重新生成</button><button type="button" class="btn" id="mt-continue">续写</button><button type="button" class="btn" id="mt-rewrite">改写</button><button type="button" class="btn" id="mt-edit">编辑正文</button><button type="button" class="btn" id="mt-favorite">收藏</button><button type="button" class="btn" id="mt-copy">复制全文</button><button type="button" class="btn" id="mt-txt">TXT</button><button type="button" class="btn" id="mt-md">Markdown</button><button type="button" class="btn" id="mt-html">HTML</button><button type="button" class="btn" id="mt-delete">删除</button></div>
+                    </details>
+                    <div class="mt-actions"><button type="button" class="btn" id="mt-regenerate">重新生成</button><button type="button" class="btn" id="mt-continue">续写</button><button type="button" class="btn" id="mt-rewrite">改写</button><button type="button" class="btn" id="mt-favorite">收藏</button><button type="button" class="btn" id="mt-copy">复制全文</button><button type="button" class="btn" id="mt-txt">TXT</button><button type="button" class="btn" id="mt-md">Markdown</button><button type="button" class="btn" id="mt-html">HTML</button><button type="button" class="btn" id="mt-delete">删除</button></div>
                     <label>续写 / 改写补充指令<textarea id="mt-followup" rows="3" placeholder="可为续写补充要求，改写时必填"></textarea></label>
-                </section>
-            </div>
-        </main>
+                
+        </dialog>
     </div>
     <div id="cot-settings-screen" class="screen">
         <header class="app-header">
@@ -17459,8 +17509,8 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 <!-- [4. 程序入口] -->
 <script src="./js/theater-marked.js?v=17.0.1"></script>
 <script src="./js/14-call-continuity.js?v=20261201"></script>
-<script src="./js/15-theater-reader.js?v=20261201"></script>
-<script src="./js/13-mini-theater.js?v=20261201"></script>
+<script src="./js/15-theater-reader.js?v=20261202-pixel"></script>
+<script src="./js/13-mini-theater.js?v=20261202-pixel"></script>
 <script src="./js/12-main.js?v=20261201-call-theater"></script>     <!-- 主入口：初始化(init)、全局事件监听 -->
     <script src="./plugins/avatar-poke.js?v=20261201-call-theater"></script>
     <script>

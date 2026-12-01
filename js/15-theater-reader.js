@@ -145,8 +145,11 @@ const theaterReader = (() => {
     }
 
     function closeThread() {
-        $('note-thread').hidden = true;
+        const thread = $('note-thread');
+        thread.hidden = true;
+        $('note-slot').append(thread);
         $('note-reply').value = '';
+        $('new-note').hidden = true;
         selectedAnchor = null;
     }
 
@@ -169,9 +172,9 @@ const theaterReader = (() => {
         return note.authorType === 'user' ? (owner?.myName || '我') : (note.authorName || '角色');
     }
 
-    function showThread(anchor, annotations = [], archived = false, draftText = '') {
-        const match = !archived && shownWork && locate(anchor, shownWork.rows);
-        selectedAnchor = match ? anchorFor(match.row.index, match.row.text, match.start, match.end, shownWork.revision) : null;
+    function showThread(anchor, annotations = [], archived = false, draftText = '', referenceNode = null) {
+        const match = shownWork && locate(anchor, shownWork.rows);
+        selectedAnchor = !archived && match ? anchorFor(match.row.index, match.row.text, match.start, match.end, shownWork.revision) : null;
         $('note-quote').textContent = '“' + anchor.quote + '”';
         const list = $('note-list');
         list.replaceChildren();
@@ -183,11 +186,18 @@ const theaterReader = (() => {
             const author = note.authorType === 'char' && db.characters.find(character => character.id === note.authorId);
             const owner = db.characters.find(character => character.id === shownWork?.work.characterId);
             const avatar = note.authorType === 'user' ? owner?.myAvatar : author?.avatar;
-            if (typeof avatar === 'string' && /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(avatar)) {
+            if (typeof avatar === 'string' && avatar) {
                 const image = document.createElement('img');
                 image.alt = '';
-                image.src = avatar;
-                byline.append(image);
+                if (/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(avatar)) {
+                    image.src = avatar;
+                } else {
+                    try {
+                        const src = new URL(avatar, document.baseURI);
+                        if (['https:', 'http:', 'blob:'].includes(src.protocol)) image.src = src.href;
+                    } catch {}
+                }
+                if (image.hasAttribute('src')) byline.append(image);
             }
             byline.append(authorCaption(note));
             const body = document.createElement('div');
@@ -195,9 +205,22 @@ const theaterReader = (() => {
             card.append(byline, body);
             list.append(card);
         }
-        $('note-compose').hidden = !selectedAnchor;
+
+        const thread = $('note-thread');
+        const body = $('body');
+        let anchorNode = match?.row.node || referenceNode;
+        while (anchorNode && anchorNode !== body) {
+            const restricted = anchorNode.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,table,ul,ol,summary,pre,details');
+            if (!restricted || restricted === body || !body.contains(restricted)) break;
+            anchorNode = restricted;
+        }
+        if (anchorNode && anchorNode !== body && body.contains(anchorNode)) anchorNode.after(thread);
+        else $('note-slot').append(thread);
+        $('note-compose').hidden = !selectedAnchor || annotations.length > 0;
+        $('open-note-compose').hidden = !selectedAnchor || annotations.length === 0;
         $('note-reply').value = draftText;
-        $('note-thread').hidden = false;
+        thread.hidden = false;
+        thread.scrollIntoView({ block: 'nearest' });
     }
 
     function openSelected() {
@@ -206,13 +229,14 @@ const theaterReader = (() => {
         if (!anchor) throw new Error('请先选中同一段正文里的文字');
         showThread(anchor);
         document.getSelection()?.removeAllRanges();
+        $('note-reply').focus({preventScroll:true});
     }
 
     function openMarked(mark) {
         if (!shownWork) return;
         const ids = new Set(mark.dataset.annotations.split(' '));
         const notes = (shownWork.work.annotations || []).filter(item => ids.has(item.id));
-        if (notes.length) showThread(notes[0].anchor, notes, shownWork.archived);
+        if (notes.length) showThread(notes[0].anchor, notes, shownWork.archived, '', mark);
     }
 
     function mount(onError) {
@@ -225,12 +249,23 @@ const theaterReader = (() => {
             event.preventDefault();
             openMarked(event.target);
         });
+        document.addEventListener('selectionchange', () => {
+            const inReader = $('main').closest('.screen').dataset.theaterPage === 'reader';
+            $('new-note').hidden = !inReader || !shownWork || shownWork.archived || !anchorFromSelection();
+        });
+        $('open-note-compose').addEventListener('click', () => {
+            $('open-note-compose').hidden = true;
+            $('note-compose').hidden = false;
+            $('note-reply').focus();
+        });
         $('new-note').addEventListener('pointerdown', event => event.preventDefault());
         $('new-note').addEventListener('click', () => {
             try { openSelected(); } catch (error) { onError(error.message); }
         });
         $('close-thread').addEventListener('click', closeThread);
     }
+
+    function preview(body, format) { $('body').replaceChildren(fragment(body, format)); }
 
     function exportHtml(body, format) {
         const main = document.createElement('main');
@@ -240,6 +275,6 @@ const theaterReader = (() => {
             main.outerHTML;
     }
 
-    return { render, mount, textBlocks, anchorFor, locate, exportHtml, selected: () => selectedAnchor,
+    return { render, mount, preview, close: closeThread, textBlocks, anchorFor, locate, exportHtml, selected: () => selectedAnchor,
         currentRevision: () => shownWork?.revision };
 })();

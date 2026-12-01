@@ -78,7 +78,7 @@
         const bridge = window.MouxiAndroid;
         if (!bridge?.scheduleCharacterAlarm || !chat?.id) return;
         const due = chat.autoReply?.smartEnabled ? Number(chat.autoReply.nextPingAt) : 0;
-        if (!(due > 0)) {
+        if (!(due > 0) || callContinuity.busy(chat, 'private')) {
             bridge.cancelCharacterAlarm(String(chat.id));
             androidAlarms.delete(chat.id);
             return;
@@ -239,9 +239,9 @@
         if (hookedHandleAi || typeof window.handleAiReplyContent !== 'function') return;
         hookedHandleAi = true;
         const origHandle = window.handleAiReplyContent;
-        const wrapped = async function (fullResponse, chat, targetChatId, targetChatType, isBackground = false) {
+        const wrapped = async function (fullResponse, chat, targetChatId, targetChatType, isBackground = false, callGuard) {
             if (typeof fullResponse !== 'string' || targetChatType !== 'private' || !chat?.autoReply?.smartEnabled) {
-                return origHandle.call(this, fullResponse, chat, targetChatId, targetChatType, isBackground);
+                return origHandle.call(this, fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
             }
 
             const lastUserTime = getLastUserTimestamp(chat);
@@ -251,9 +251,9 @@
             const body = fullResponse.slice(head.length);
             const pingMatch = body.match(/\[NEXT_PING:\s*(\d{1,4})\s*(?:\|([^\]]*))?\]/i);
             const cleaned = head + body.replace(/\[NEXT_PING:[^\]]*\]/gi, '').trim();
-            const result = await origHandle.call(this, cleaned, chat, targetChatId, targetChatType, isBackground);
+            const result = await origHandle.call(this, cleaned, chat, targetChatId, targetChatType, isBackground, callGuard);
 
-            if (chat.autoReply?.smartEnabled && getLastUserTimestamp(chat) === lastUserTime
+            if ((!callGuard || await callGuard()) && chat.autoReply?.smartEnabled && getLastUserTimestamp(chat) === lastUserTime
                     && countAssistantMessages(chat) > beforeCount) {
                 const minutes = Number(pingMatch?.[1]);
                 if (minutes > 0) {
@@ -308,7 +308,7 @@
                 const ar = char.autoReply;
                 if (!ar || (!ar.enabled && !ar.smartEnabled)) continue;
                 if (!Array.isArray(char.history) || char.history.length === 0) continue;
-                if (inFlightPingIds.has(char.id)) continue;
+                if (inFlightPingIds.has(char.id) || callContinuity.busy(char, 'private')) continue;
 
                 const lastMsgTime = char.history[char.history.length - 1]?.timestamp || 0;
                 const lastUserTime = getLastUserTimestamp(char);
@@ -327,20 +327,23 @@
                     const prevReason = ar.nextPingReason || '';
                     const prevSetAt = ar.nextPingSetAt || 0;
                     const beforeAssistantCount = countAssistantMessages(char);
+                    let freshness;
 
                     inFlightPingIds.add(char.id);
                     const job = (async () => {
                         try {
-                            clearSmartSchedule(char);
+                            freshness = await callContinuity.guard(char, 'private');
+                            if (!freshness) return;
                             ar.lastTriggerTime = now;
-                            if (onlyChatId) await saveChatQuick(char);
+
                             if (prevReason) pendingReasonMap.set(char.id, prevReason);
                             console.log(`[SmartAutoReply] Dynamic ping triggered for ${char.remarkName || char.realName}: ${prevReason || 'natural check-in'}`);
                             if (typeof window.getAiReply === 'function') {
                                 await window.getAiReply(char.id, 'private', true);
                             }
+                            if (!await freshness()) return;
                             const afterAssistantCount = countAssistantMessages(char);
-                            if (afterAssistantCount <= beforeAssistantCount && !onlyChatId) {
+                            if (afterAssistantCount <= beforeAssistantCount) {
                                 ar.nextPingAt = Date.now() + 2 * 60 * 1000;
                                 ar.nextPingReason = prevReason;
                                 ar.nextPingSetAt = prevSetAt;
@@ -348,16 +351,16 @@
                                 await saveChatQuick(char).catch(() => {});
                             }
                         } catch (err) {
-                            if (!onlyChatId) {
-                                ar.nextPingAt = Math.max(prevPingAt, Date.now() + 2 * 60 * 1000);
-                                ar.nextPingReason = prevReason;
-                                ar.nextPingSetAt = prevSetAt;
-                            }
+                            if (!freshness || !await freshness()) return;
+                            ar.nextPingAt = Math.max(prevPingAt, Date.now() + 2 * 60 * 1000);
+                            ar.nextPingReason = prevReason;
+                            ar.nextPingSetAt = prevSetAt;
                             console.warn(`[SmartAutoReply] Ping failed for ${char.remarkName || char.realName}, request failed:`, err);
                             await saveChatQuick(char).catch(() => {});
                         } finally {
+                            pendingReasonMap.delete(char.id);
                             inFlightPingIds.delete(char.id);
-                            syncAndroidAlarm(char);
+                            if (freshness && await freshness()) syncAndroidAlarm(char);
                         }
                     })();
                     if (onlyChatId) await job;
@@ -396,8 +399,7 @@
             const chat = window.db?.characters?.find(item => String(item.id) === chatId);
             if (chat?.autoReply?.smartEnabled && String(chat.autoReply.nextPingAt) === token
                 && !inFlightPingIds.has(chat.id) && Number(token) <= Date.now()) {
-                await window.checkAutoReply(chatId);
-                await saveChatQuick(chat);
+                if (!(await callContinuity.snapshot(chat, 'private'))?.active) await window.checkAutoReply(chatId);
             }
         } catch (error) {
             console.warn('[SmartAutoReply] Android schedule failed:', error);

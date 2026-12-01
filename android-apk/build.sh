@@ -23,7 +23,7 @@ else:
     raise ValueError('Missing notification registration integration point')
 p = Path('apk-work/assets/web/js/05-chat-ai.js')
 s = p.read_text()
-for old, new in [["const __uwuInFlightChatIds = new Set();","const __uwuInFlightChatIds = new Set();\nlet androidGenerationSequence = 0;"],["    try {\n        let systemPrompt, requestBody, preparedMemory;","    let androidGenerationToken;\n    try {\n        if (!isBackground && window.MouxiAndroid?.beginManualGeneration) {\n            const token = `${Date.now()}-${++androidGenerationSequence}`;\n            try {\n                if (window.MouxiAndroid.beginManualGeneration(token)) androidGenerationToken = token;\n                else showToast('安卓后台保护未启动，当前请求仍会正常发出');\n            } catch (error) {\n                console.warn('Could not keep Android generation active:', error);\n            }\n        }\n        let systemPrompt, requestBody, preparedMemory;"],["        __uwuInFlightChatIds.delete(chatId);","        if (androidGenerationToken) {\n            try { window.MouxiAndroid.endManualGeneration(androidGenerationToken); }\n            catch (error) { console.warn('Android generation cleanup failed:', error); }\n        }\n        __uwuInFlightChatIds.delete(chatId);"]]:
+for old, new in [["const __uwuInFlightChatIds = new Set();","const __uwuInFlightChatIds = new Set();\nlet androidGenerationSequence = 0;"],["    try {\n        if (isBackground) {\n            callGuard = await callContinuity.guard(chat, chatType);","    let androidGenerationToken;\n    try {\n        if (!isBackground && window.MouxiAndroid?.beginManualGeneration) {\n            const token = `${Date.now()}-${++androidGenerationSequence}`;\n            try {\n                if (window.MouxiAndroid.beginManualGeneration(token)) androidGenerationToken = token;\n                else showToast('安卓后台保护未启动，当前请求仍会正常发出');\n            } catch (error) {\n                console.warn('Could not keep Android generation active:', error);\n            }\n        }\n        if (isBackground) {\n            callGuard = await callContinuity.guard(chat, chatType);"],["        __uwuInFlightChatIds.delete(chatId);","        if (androidGenerationToken) {\n            try { window.MouxiAndroid.endManualGeneration(androidGenerationToken); }\n            catch (error) { console.warn('Android generation cleanup failed:', error); }\n        }\n        __uwuInFlightChatIds.delete(chatId);"]]:
     if s.count(old) != 1:
         raise ValueError('Manual generation patch anchor changed')
     s = s.replace(old, new, 1)
@@ -49,9 +49,9 @@ jar cf apk-work/classes.jar -C apk-work/classes .
 "$tools/d8" --lib "$platform" --min-api 26 --output apk-work/dex apk-work/classes.jar
 (cd apk-work/dex && zip -q ../unsigned.apk classes.dex)
 "$tools/zipalign" -f 4 apk-work/unsigned.apk apk-work/aligned.apk
-cp apk-work/aligned.apk dist/Mouxi-Android-0.1.13-unsigned.apk
+cp apk-work/aligned.apk dist/Mouxi-Android-0.1.14-unsigned.apk
 cp "$tools/lib/apksigner.jar" dist/apksigner.jar
-"$tools/zipalign" -c 4 dist/Mouxi-Android-0.1.13-unsigned.apk
-"$tools/aapt2" dump badging dist/Mouxi-Android-0.1.13-unsigned.apk | sed -n '1,15p'
-unzip -tq dist/Mouxi-Android-0.1.13-unsigned.apk
+"$tools/zipalign" -c 4 dist/Mouxi-Android-0.1.14-unsigned.apk
+"$tools/aapt2" dump badging dist/Mouxi-Android-0.1.14-unsigned.apk | sed -n '1,15p'
+unzip -tq dist/Mouxi-Android-0.1.14-unsigned.apk
 sha256sum dist/*

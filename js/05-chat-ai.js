@@ -74,7 +74,7 @@ function renderMessages(isLoadMore = false, forceScrollToBottom = false) {
             ].join('|'));
         }
 
-        const isSystemMsg = /\[system:.*?\]|\[system-display:.*?\]/.test(msg.content);
+        const isSystemMsg = msg.theaterReading === true || /\[system:.*?\]|\[system-display:.*?\]/.test(msg.content);
         
         if (!isSystemMsg) {
             let prevMsg = null;
@@ -82,7 +82,7 @@ function renderMessages(isLoadMore = false, forceScrollToBottom = false) {
             
             for (let i = currentIndexInHistory - 1; i >= 0; i--) {
                 const candidate = chat.history[i];
-                if (!invisibleRegex.test(candidate.content)) {
+                if (!candidate.theaterReading && !invisibleRegex.test(candidate.content)) {
                     prevMsg = candidate;
                     break;
                 }
@@ -136,6 +136,28 @@ function loadMoreMessages() {
 }
 
 function createMessageBubbleElement(message, isContinuous = false) {
+    if(message.theaterReading === true){
+        const wrapper=document.createElement('div');
+        wrapper.dataset.id=message.id;
+        wrapper.className='message-wrapper system-notification uwu-theater-reading-notice';
+        if(message.isContextDisabled)wrapper.classList.add('context-disabled');
+        const bubble=document.createElement('div');
+        bubble.className='system-notification-bubble';
+        bubble.style.cssText='background:transparent;color:#999;font-size:12px;max-width:95%;white-space:normal;';
+        if(isDebugMode){
+            const detail=document.createElement('details');
+            const summary=document.createElement('summary');
+            summary.textContent='阅读中...';
+            summary.style.cursor='pointer';
+            const body=document.createElement('div');
+            body.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;max-height:60vh;overflow:auto;padding:10px 4px;font-size:13px;';
+            body.textContent=message.content||'';
+            detail.append(summary,body);
+            bubble.append(detail);
+        } else bubble.textContent='阅读中...';
+        wrapper.append(bubble);
+        return wrapper;
+    }
     const chat = (currentChatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
     // 这里需要把 isThinking 从 message 里解构出来
     let {role, content, timestamp, id, transferStatus, giftStatus, stickerData, senderId, quote, isWithdrawn, originalContent, isStatusUpdate, isThinking} = message;
@@ -1415,7 +1437,7 @@ function addMessageBubble(message, targetChatId, targetChatType) {
                 let prevMsg = null;
                 for (let i = character.history.length - 2; i >= 0; i--) {
                     const candidate = character.history[i];
-                    if (!invisibleRegex.test(candidate.content)) {
+                    if (!candidate.theaterReading && !invisibleRegex.test(candidate.content)) {
                         prevMsg = candidate;
                         break;
                     }
@@ -1502,7 +1524,7 @@ function addMessageBubble(message, targetChatId, targetChatType) {
             let prevMsg = null;
             for (let i = group.history.length - 2; i >= 0; i--) {
                 const candidate = group.history[i];
-                if (!invisibleRegex.test(candidate.content)) {
+                if (!candidate.theaterReading && !invisibleRegex.test(candidate.content)) {
                     prevMsg = candidate;
                     break;
                 }

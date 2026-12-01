@@ -510,6 +510,7 @@ function filterHistoryForAI(chat, historySlice, ignoreContextDisabled = false) {
     // 【三重保险】强制清洗所有消息内容中的 <thinking> 标签块
     // 防止思维链内容意外混入普通消息中
     filteredHistory.forEach(msg => {
+        if (msg.theaterReading === true) return;
         if (msg.content && typeof msg.content === 'string') {
             msg.content = msg.content.replace(/<thinking>[\s\S]*?<\/thinking>/g, '').trim();
         }
@@ -525,6 +526,7 @@ function filterHistoryForAI(chat, historySlice, ignoreContextDisabled = false) {
     // 2. 双语模式格式标准化
     if (chat.bilingualModeEnabled) {
         filteredHistory.forEach(msg => {
+            if (msg.theaterReading === true) return;
             if (msg.role === 'assistant') {
                 if (msg.content) {
                     msg.content = msg.content.replace(/[\s\n]*[\(（]([^\)）]+)[\)）]([\s\n]*\])$/, '「$1」$2');
@@ -572,6 +574,7 @@ function filterHistoryForAI(chat, historySlice, ignoreContextDisabled = false) {
         for (let i = filteredHistory.length - 1; i >= 0; i--) {
             const msg = filteredHistory[i];
             const currentDepth = filteredHistory.length - 1 - i;
+            if (msg.theaterReading === true) continue;
             
             if (msg.isStatusUpdate) {
                 if (statusCount < limit) {

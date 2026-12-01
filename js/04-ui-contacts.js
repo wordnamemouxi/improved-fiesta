@@ -1903,7 +1903,7 @@ function renderChatList() {
             } else {
                 invisibleRegex = /\[.*?(?:接收|退回).*?的转账\]|\[.*?更新状态为：.*?\]|\[.*?已接收礼物\]|\[system:.*?\]|\[.*?邀请.*?加入了群聊\]|\[.*?修改群名为：.*?\]|\[system-display:.*?\]/;
             }
-            const visibleHistory = chat.history.filter(msg => !invisibleRegex.test(msg.content));
+            const visibleHistory = chat.history.filter(msg => msg.theaterReading === true || !invisibleRegex.test(msg.content));
             if (visibleHistory.length > 0) {
                 const lastMsg = visibleHistory[visibleHistory.length - 1];
                 const urlRegex = /^(https?:\/\/[^\s]+\.(?:jpg|jpeg|png|gif|webp|bmp|svg)|data:image\/[a-z]+;base64,)/i;
@@ -1914,7 +1914,9 @@ function renderChatList() {
                 const stickerRegex = /\[.*?的表情包：.*?\]|\[.*?发送的表情包：.*?\]/;
                 const giftRegex = /\[.*?送来的礼物：.*?\]|\[.*?向.*?送来了礼物：.*?\]/;
 
-                if (giftRegex.test(lastMsg.content)) {
+                if (lastMsg.theaterReading === true) {
+                    lastMessageText = '阅读中...';
+                } else if (giftRegex.test(lastMsg.content)) {
                     lastMessageText = '[礼物]';
                 } else if (stickerRegex.test(lastMsg.content)) {
                     lastMessageText = '[表情包]';

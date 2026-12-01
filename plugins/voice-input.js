@@ -301,7 +301,7 @@
         return true;
     }
 
-    async function fillOrSendText(text, audio, target = getVoiceTarget(), cfg = loadConfig()) {
+    async function fillOrSendText(text, audio, target = getVoiceTarget(), cfg = loadConfig(), prosody = null) {
         const clean = (text || '').trim();
         if (!clean || !target) return;
         const chat = findVoiceChat(target);
@@ -319,6 +319,7 @@
         const content = `[${myName}的语音：${clean}]`;
         const id = `msg_uvoice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const message = { id, role: 'user', content, parts: [{ type: 'text', text: content }], timestamp: Date.now() };
+        if (prosody) message.voiceProsody = prosody;
         if (target.type === 'group') message.senderId = 'user_me';
         if (audio?.size) {
             try {
@@ -487,12 +488,19 @@
             form.append('model', (cfg.model || 'whisper-1').trim());
             if (cfg.lang && cfg.lang !== 'auto') form.append('language', cfg.lang.split('-')[0]);
             const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
-            const response = await fetch(endpoint, { method: 'POST', headers, body: form });
+            const transcription = fetch(endpoint, { method: 'POST', headers, body: form });
+            const prosody = cfg.analyzeProsody && !cfg.sendAsText
+                ? window.MouxiVoiceProsody?.fromRecording(audio) : null;
+            const response = await transcription;
             if (!response.ok) throw new Error(`转文字失败 (HTTP ${response.status})`);
             const data = await response.json();
             const text = (data?.text || '').trim();
-            if (text) await fillOrSendText(text, audio, session.target, cfg);
-            else window.showToast?.('未识别出语音内容');
+            if (text) {
+                const cues = await prosody;
+                if (!session.cancelled) await fillOrSendText(text, audio, session.target, cfg, cues);
+            } else {
+                window.showToast?.('未识别出语音内容');
+            }
         } catch (error) {
             if (!session.cancelled) {
                 console.error('[VoiceInput Whisper]', error);
@@ -644,6 +652,13 @@
                         <button type="button" id="uwu-stt-fetch-models-btn" style="flex-shrink:0;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;background:#fff;font-size:12px;cursor:pointer;">拉取模型</button>
                     </div>
                     <select id="uwu-stt-model-select" style="display:none;width:100%;box-sizing:border-box;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;background:#f8fafc;font-size:13px;"></select>
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+                        <input type="checkbox" id="uwu-stt-prosody" aria-describedby="uwu-stt-prosody-help">
+                        语气分析
+                    </label>
+                    <small id="uwu-stt-prosody-help" style="font-size:12px;line-height:1.4;">
+                        本机分析录音的停顿、音量和音高。发送语音条时，角色会收到这些线索。
+                    </small>
                 </div>
                 <label style="display:flex;align-items:center;justify-content:space-between;font-size:13px;color:#333;padding:2px 0;">
                     <span>识别后仅填入文字框（不勾选则直接发出语音条）</span>
@@ -663,6 +678,7 @@
         const keyEl = document.getElementById('uwu-stt-apikey');
         const modelEl = document.getElementById('uwu-stt-model');
         const autoEl = document.getElementById('uwu-stt-autosend');
+        const prosodyEl = document.getElementById('uwu-stt-prosody');
         const fetchSttBtn = document.getElementById('uwu-stt-fetch-models-btn');
         const sttModelSel = document.getElementById('uwu-stt-model-select');
         const saveBtn = document.getElementById('uwu-stt-save-btn');
@@ -712,6 +728,7 @@
         keyEl.value = cfg.apiKey || '';
         modelEl.value = cfg.model || 'whisper-1';
         autoEl.checked = Boolean(cfg.sendAsText);
+        prosodyEl.checked = Boolean(cfg.analyzeProsody);
 
         const syncVisibility = () => {
             whisperFields.style.display = modeEl.value === 'whisper' ? 'flex' : 'none';
@@ -726,7 +743,8 @@
                 endpoint: epEl.value.trim(),
                 apiKey: keyEl.value.trim(),
                 model: modelEl.value.trim() || 'whisper-1',
-                sendAsText: autoEl.checked
+                sendAsText: autoEl.checked,
+                analyzeProsody: prosodyEl.checked
             });
             if (typeof window.showToast === 'function') window.showToast('语音输入设置已保存');
         });

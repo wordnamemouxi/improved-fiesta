@@ -3844,7 +3844,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                     role: 'user',
                     parts: [{ text: `[系统通知：距离上次互动已有一段时间。请以${chat.realName}的身份主动发起新话题，或自然地延续之前的对话。]` }]
                 });
-            } else if (historySlice.length > 0 && historySlice[historySlice.length - 1].role === 'assistant') {
+            } else if (historySlice.length > 0 && historySlice[historySlice.length - 1].role === 'assistant' && !historySlice[historySlice.length - 1].theaterReading) {
                 contents.push({
                     role: 'user',
                     parts: [{ text: `[系统通知：我暂未回复，${chat.realName}再次主动发送了消息]` }]
@@ -4064,7 +4064,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             // 1. 如果是后台消息，先插入系统通知（作为任务输入）
             if (isBackground) {
                 pushOrMergeMessage('user', `[系统通知：我已有一段时间没有和你互动了，请以${chat.realName}的身份主动地延续之前的对话或发起新话题，或对时间流逝做出反应。]`);
-            } else if (historySlice.length > 0 && historySlice[historySlice.length - 1].role === 'assistant') {
+            } else if (historySlice.length > 0 && historySlice[historySlice.length - 1].role === 'assistant' && !historySlice[historySlice.length - 1].theaterReading) {
                 pushOrMergeMessage('user', `[系统通知：我暂未回复，${chat.realName}再次主动发送了消息]`);
             }
 
@@ -5526,6 +5526,20 @@ function handleMessageLongPress(messageWrapper, x, y) {
     const chat = (currentChatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
     const message = chat.history.find(m => m.id === messageId);
     if (!message) return;
+    if (message.theaterReading === true) {
+        const items = [
+            {label: isDebugMode ? '退出调试' : '进入调试', action: () => {
+                isDebugMode = !isDebugMode;
+                showToast(isDebugMode ? '已进入调试模式，点击阅读记录展开' : '已退出调试模式');
+                renderMessages(false, true);
+            }},
+            {label: '删除', action: () => enterMultiSelectMode(messageId)},
+            {label: '从这里创建分支', action: () => createBranchArchiveAtMessage(messageId)}
+        ];
+        triggerHapticFeedback('medium');
+        createContextMenu(items, x, y);
+        return;
+    }
 
     const isImageRecognitionMsg = message.parts && message.parts.some(p => p.type === 'image');
     const isVoiceMessage = /\[.*?的语音：.*?\]/.test(message.content);

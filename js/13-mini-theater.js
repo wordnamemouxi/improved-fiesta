@@ -8,11 +8,12 @@ const text = x => typeof x === 'string' ? x : '';
 const defaults = { persona:true, user:true, history:true, memory:true, diary:false, roleWorld:false, globalWorld:false, time:false, previous:false, peek:false, moments:false };
 const labels = {persona:'角色人设',user:'我的人设',history:'聊天记录',memory:'长期记忆',diary:'回忆日记',roleWorld:'角色绑定世界书',globalWorld:'其他世界书（手动选择）',time:'当前现实时间',previous:'之前的小剧场',peek:'偷看手机数据',moments:'动态内容'};
 const apiDefaults = {source:'role', maxTokens:16384, stream:true, sampling:true, reasoning:''};
-const draftDefaults = () => ({ instruction:'', preset:'', context:{...defaults}, count:'100', worldExcluded:[], globalIds:[], font:18,line:1.9,paragraph:12 });
+const draftDefaults = () => ({ instruction:'', preset:'', context:{...defaults}, count:'100', worldExcluded:[], globalIds:[], font:18,line:1.9,paragraph:12, format:'text' });
 const table = () => dexieDB.theaterRecords;
 const char = id => db.characters.find(c => c.id === id);
 const draftId = id => 'draft:'+id;
 const tasks = new Map();
+const readingTasks = new Set();
 let pinnedRoles=[], roleId='', draft=draftDefaults(), work=null, presets=[], settings={...apiDefaults}, editor=null, viewEpoch=0, draftTimer=null, apiReturn=false;
 let savedInstructions = [], pendingInstructionId = '';
 const visible = () => $('main').closest('.screen').classList.contains('active');
@@ -32,7 +33,7 @@ async function putOwned(record) { // Check existence atomically with write; no r
 }
 async function saveDraft(id=roleId, data=draft) { if(id && char(id)) await putOwned({id:draftId(id),kind:'draft',characterId:id,data:clone(data),updatedAt:Date.now()}); }
 function scheduleDraft() { const id=roleId, data=clone(draft); clearTimeout(draftTimer); draftTimer=setTimeout(()=>run(()=>saveDraft(id,data)),250); }
-function readDraft() { if(!roleId)return; draft.instruction=$('instruction').value; draft.preset=$('preset').value; draft.count=$('history-count').value; draft.font=+$('font').value;draft.line=+$('line').value;draft.paragraph=+$('paragraph').value; }
+function readDraft() { if(!roleId)return; draft.instruction=$('instruction').value; draft.preset=$('preset').value; draft.count=$('history-count').value;draft.format=$('format').value; draft.font=+$('font').value;draft.line=+$('line').value;draft.paragraph=+$('paragraph').value; }
 async function flush() {clearTimeout(draftTimer);readDraft();await saveDraft();}
 async function loadGlobals() { const rows=await table().where('kind').equals('preset').toArray();presets=rows.filter(p=>!p.characterId);settings={...apiDefaults,...(await table().get('settings'))?.data}; }
 function fillPresets() { $('preset').replaceChildren(option('','无预设 · 直接创作'),...presets.map(p=>option(p.id,p.name))); $('preset').value=presets.some(p=>p.id===draft.preset)?draft.preset:''; }
@@ -42,15 +43,17 @@ function selectedInstruction() {
 function updateInstructionControls() {
  const row = selectedInstruction();
  $('instruction-name').value = row?.name || '';
+ $('instruction-scope').value = row?.characterId ? 'role' : 'shared';
  $('update-instruction').disabled = !row;
  $('delete-instruction').disabled = !row;
 }
 async function refreshInstructions(id = $('saved-instruction').value) {
  savedInstructions = await table().where('kind').equals('instruction').toArray();
+ savedInstructions = savedInstructions.filter(row => !row.characterId || row.characterId === roleId);
  savedInstructions.sort((a, b) => b.updatedAt - a.updatedAt);
  $('saved-instruction').replaceChildren(
   option('', savedInstructions.length ? '请选择指令' : '暂无已保存的指令'),
-  ...savedInstructions.map(row => option(row.id, row.name))
+  ...savedInstructions.map(row => option(row.id, row.name + (row.characterId ? '（角色）' : '（共用）')))
  );
  $('saved-instruction').value = savedInstructions.some(row => row.id === id) ? id : '';
  updateInstructionControls();
@@ -84,7 +87,8 @@ async function storeInstruction(update = false) {
    throw new Error('这条指令已删除');
   }
  } else {
-  await table().add({ id, kind: 'instruction', ...fields });
+  const characterId = $('instruction-scope').value === 'role' ? roleId : null;
+  await table().add({ id, kind: 'instruction', characterId, ...fields });
  }
  await refreshInstructions(epoch === viewEpoch ? id : $('saved-instruction').value);
  showToast(update ? '指令已更新' : '指令已保存');
@@ -97,11 +101,14 @@ async function deleteInstruction() {
  showToast('已删除保存的指令');
 }
 function refreshWorlds() { const c=char(roleId), out=$('world-entries');out.replaceChildren(); if(!c)return;const ids=new Set(c.worldBookIds||[]);for(const b of db.worldBooks||[]) {if(b.type==='folder'||typeof b.content!=='string'||b.activation==='off')continue;const bound=ids.has(b.id);if(bound?!draft.context.roleWorld:!draft.context.globalWorld)continue; const l=el('label');const ck=el('input',null,{type:'checkbox',checked:bound?!draft.worldExcluded.includes(b.id):draft.globalIds.includes(b.id)});ck.onchange=()=>{const k=bound?'worldExcluded':'globalIds';const set=new Set(draft[k]);if(bound?!ck.checked:ck.checked)set.add(b.id);else set.delete(b.id);draft[k]=[...set];scheduleDraft();};l.append(ck,document.createTextNode(' '+(b.name||b.title||b.id)));out.append(l);} }
-function showDraft() { fillPresets();$('instruction').value=draft.instruction;$('history-count').value=draft.count;$('font').value=draft.font;$('line').value=draft.line;$('paragraph').value=draft.paragraph; const out=$('context');out.replaceChildren();for(const [k,label] of Object.entries(labels)){const l=el('label');const ck=el('input',null,{type:'checkbox',checked:!!draft.context[k]});ck.onchange=()=>{draft.context[k]=ck.checked;refreshWorlds();scheduleDraft();};l.append(ck,document.createTextNode(' '+label));out.append(l);}refreshWorlds();reading(); }
+function showDraft() { fillPresets();$('instruction').value=draft.instruction;$('history-count').value=draft.count;$('format').value=draft.format;$('font').value=draft.font;$('line').value=draft.line;$('paragraph').value=draft.paragraph; const out=$('context');out.replaceChildren();for(const [k,label] of Object.entries(labels)){const l=el('label');const ck=el('input',null,{type:'checkbox',checked:!!draft.context[k]});ck.onchange=()=>{draft.context[k]=ck.checked;refreshWorlds();scheduleDraft();};l.append(ck,document.createTextNode(' '+label));out.append(l);}refreshWorlds();reading(); }
 function reading(){const body=$('body');body.style.fontSize=$('font').value+'px';body.style.lineHeight=$('line').value;body.style.setProperty('--mt-paragraph',$('paragraph').value+'px');}
 function drawBody(body){$('body').replaceChildren(...text(body).split(/\n\s*\n/).map(p=>el('p',p)));}
-function showWork(record) {work=record; $('reader').hidden=!record;$('edit-body').hidden=true;$('body').hidden=false;$('edit').textContent='编辑正文';$('followup').value=''; if(record){$('title').value=record.title;$('favorite').textContent=record.favorite?'取消收藏':'收藏';drawBody(record.body);}else drawBody('');updateButtons();}
-function updateButtons(){const busy=tasks.has(roleId);$('generate').disabled=busy;$('stop').disabled=!busy;for(const id of ['regenerate','continue','rewrite','edit','delete','favorite','title'])$(id).disabled=busy||!work;}
+function showWork(record) {work=record; $('reader').hidden=!record;$('edit-body').hidden=true;$('body').hidden=false;$('edit').textContent='编辑正文';$('followup').value=''; if(record){$('title').value=record.title;$('favorite').textContent=record.favorite?'取消收藏':'收藏';}renderWork();updateButtons();}
+function updateButtons(){const busy=tasks.has(roleId);$('generate').disabled=busy;$('stop').disabled=!busy;for(const id of ['regenerate','continue','rewrite','edit','delete','favorite','title'])$(id).disabled=busy||!work;
+ const reading = work && [...readingTasks].some(key => key.startsWith(work.id + ':'));
+ for (const id of ['read-as-owner','read-as-guest','new-note']) $(id).disabled = busy || reading || !work?.body;
+}
 async function refreshLibrary(){const id=roleId,epoch=viewEpoch;if(!id)return;const rows=await table().where('[characterId+kind]').equals([id,'work']).toArray();if(epoch!==viewEpoch||id!==roleId)return;const out=$('works');out.replaceChildren();for(const w of rows.sort((a,b)=>b.updatedAt-a.updatedAt)){if($('favorites').checked&&!w.favorite)continue;const b=button((w.favorite?'★ ':'')+w.title,()=>{if(roleId===id&&!tasks.has(id)){showWork(w);status(w.status==='running'?'上次生成中断，已保留正文':w.status==='partial'?'未完成正文':'');}});b.style.width='100%';const box=el('div',null,{className:'mt-card'});box.append(b,el('small',new Date(w.updatedAt).toLocaleString()+' · '+text(w.body).length+' 字'));out.append(box);}if(!out.childElementCount)out.append(el('small','暂无作品'));}
 async function selectRole(id) {
  const epoch = ++viewEpoch;
@@ -116,10 +123,13 @@ async function selectRole(id) {
  const row = await table().get(draftId(id));
  if (epoch !== viewEpoch) return;
  roleId = id;
+ await refreshInstructions('');
+ if (epoch !== viewEpoch) return;
  work = null;
  const saved = row?.data || {};
  draft = {...draftDefaults(), ...saved, context:{...defaults, ...saved.context}};
  showDraft();
+ fillReaderChoices();
  const instruction = savedInstructions.find(item => item.id === pendingInstructionId);
  pendingInstructionId = '';
  $('saved-instruction').value = instruction?.id || '';
@@ -133,9 +143,48 @@ async function selectRole(id) {
 }
 function normalizePins(values,choices){const valid=new Set(choices.map(c=>c.id));return [...new Set(Array.isArray(values)?values:[])].filter(id=>valid.has(id));}
 function sortRoles(choices,pins){const map=new Map(choices.map(c=>[c.id,c]));const ordered=normalizePins(pins,choices);const set=new Set(ordered);return [ordered.map(id=>map.get(id)),choices.filter(c=>!set.has(c.id))];}
-function renderRoles(selected=$('role').value){const choices=db.characters||[];const [top,rest]=sortRoles(choices,pinnedRoles);const select=$('role');select.replaceChildren(option('','请选择角色'));for(const [label,items] of [['置顶角色',top],['其他角色',rest]]){if(!items.length)continue;const group=el('optgroup',null,{label});group.append(...items.map(c=>option(c.id,displayName(c))));select.append(group);}select.value=choices.some(c=>c.id===selected)?selected:'';const list=$('pin-list');list.replaceChildren();for(const c of [...top,...rest]){const pinned=pinnedRoles.includes(c.id);const row=el('div',null,{className:'mt-pin-row'});const title=el('span',displayName(c));const b=button(pinned?'取消置顶':'置顶',()=>togglePin(c.id));b.setAttribute('aria-pressed',String(pinned));b.setAttribute('aria-label',(pinned?'取消置顶 ':'置顶 ')+displayName(c));row.append(title,b);list.append(row);}if(!choices.length)list.append(el('small','暂无角色'));$('pin-summary').textContent='管理置顶角色'+(top.length?'（'+top.length+'）':'');}
-async function togglePin(id){if(!char(id))return;let next;await dexieDB.transaction('rw',table(),async()=>{const current=normalizePins((await table().get('role-pins'))?.data?.ids,db.characters||[]);next=current.includes(id)?current.filter(x=>x!==id):[...current,id];await table().put({id:'role-pins',kind:'settings',data:{ids:next},updatedAt:Date.now()});});pinnedRoles=next;renderRoles();}
-async function open(){await Promise.all([loadGlobals(),refreshInstructions()]);const old=roleId;const choices=db.characters||[];pinnedRoles=normalizePins((await table().get('role-pins'))?.data?.ids,choices);renderRoles(choices.some(c=>c.id===old)?old:choices.length===1?choices[0].id:'');switchScreen('mini-theater-screen');if(roleId===$('role').value&&roleId){fillPresets();refreshWorlds();await refreshLibrary();updateButtons();}else await selectRole($('role').value);}
+function renderRoles() {
+ const choices = db.characters || [];
+ const [top, rest] = sortRoles(choices, pinnedRoles);
+ const list = $('pin-list');
+ list.replaceChildren();
+ for (const c of [...top, ...rest]) {
+  const pinned = pinnedRoles.includes(c.id);
+  const row = el('div', null, {className:'mt-pin-row'});
+  const control = button(pinned ? '取消置顶' : '置顶', () => togglePin(c.id));
+  control.setAttribute('aria-pressed', String(pinned));
+  row.append(el('span', displayName(c)), control);
+  list.append(row);
+ }
+ $('pin-summary').textContent = '置顶阅读角色' + (top.length ? '（' + top.length + '）' : '');
+ fillReaderChoices();
+}
+async function togglePin(id) {
+ if (!char(id)) return;
+ await dexieDB.transaction('rw', table(), async () => {
+  const current = normalizePins((await table().get('role-pins'))?.data?.ids, db.characters || []);
+  pinnedRoles = current.includes(id) ? current.filter(x => x !== id) : [...current, id];
+  await table().put({id:'role-pins', kind:'settings', data:{ids:pinnedRoles}, updatedAt:Date.now()});
+ });
+ renderRoles();
+}
+async function open(id = roleId) {
+ if (!char(id)) return;
+ await loadGlobals();
+ pinnedRoles = normalizePins((await table().get('role-pins'))?.data?.ids, db.characters || []);
+ $('role-name').textContent = displayName(char(id));
+ switchScreen('mini-theater-screen');
+ if (roleId === id) {
+  fillPresets();
+  await refreshInstructions();
+  refreshWorlds();
+  await refreshLibrary();
+  updateButtons();
+ } else {
+  await selectRole(id);
+ }
+ renderRoles();
+}
 // SillyTavern presets: preserve original JSON without executing extensions or scripts.
 const markerKeys = { charDescription:'persona',charPersonality:'persona',scenario:'persona',personaDescription:'user',chatHistory:'history',worldInfoBefore:'world',worldInfoAfter:'world',dialogueExamples:'examples' };
 const allowedRoles=new Set(['system','user','assistant']);
@@ -175,18 +224,270 @@ function extract(data,provider){if(data.error)throw new Error(text(data.error.me
 async function request(a,m,s,p,onChunk,signal){const opts={};if(s.sampling&&p){if(Number.isFinite(p.temperature))opts.temperature=p.temperature;if(Number.isFinite(p.topP))opts.topP=p.topP;}if(opts.temperature===undefined&&a.temperatureEnabled&&Number.isFinite(a.temperature))opts.temperature=a.temperature;let {endpoint,headers,requestBody}=buildChatApiRequest(a,m,opts);if(a.provider==='gemini'){requestBody.generationConfig={...requestBody.generationConfig,maxOutputTokens:s.maxTokens};if(s.stream)endpoint=endpoint.replace(':generateContent',':streamGenerateContent')+'&alt=sse';}else {requestBody.max_tokens=s.maxTokens;requestBody.stream=!!s.stream;if(s.reasoning)requestBody.reasoning_effort=s.reasoning;}const r=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(requestBody),signal});if(!r.ok)throw new Error('API 请求失败（HTTP '+r.status+'）');const type=r.headers.get('content-type')||'';if(!type.includes('text/event-stream')&&!s.stream){const data=await r.json();onChunk(extract(data,a.provider));return;}if(type.includes('application/json')){const data=await r.json();for(const item of Array.isArray(data)?data:[data])onChunk(extract(item,a.provider));return;}if(!r.body)throw new Error('API 没有返回响应体');const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='',event=[],doneFlag=false;const eventEnd=()=>{if(!event.length)return;const v=event.join('\n');event=[];if(v==='[DONE]'){doneFlag=true;return;}onChunk(extract(JSON.parse(v),a.provider));};const line=l=>{if(!l.trim()){eventEnd();return;}if(l.startsWith('data:'))event.push(l.slice(5).trimStart());};try{while(!doneFlag){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});let i;while((i=buffer.indexOf('\n'))>=0){line(buffer.slice(0,i).replace(/\r$/,''));buffer=buffer.slice(i+1);}if(done){if(buffer)line(buffer);eventEnd();break;}}}finally{try{await reader.cancel();}catch{}}}
 async function generate(mode='new'){
  const id=roleId,c=char(id);if(!c||tasks.has(id))return;readDraft();const d=clone(draft),prior=work&&clone(work);const instruction=mode==='new'?d.instruction.trim():mode==='regenerate'?prior?.instruction:$('followup').value.trim();if(!instruction&&mode!=='continue')throw new Error('请输入创作指令');if(mode!=='new'&&!owned(id,prior))throw new Error('请先选择作品');
- const record={id:'work:'+uid(),kind:'work',characterId:id,title:mode==='new'?instruction.slice(0,32):prior.title+(mode==='continue'?' · 续篇':mode==='rewrite'?' · 改写':' · 重生成'),instruction:mode==='regenerate'?prior.instruction:instruction,body:mode==='continue'?prior.body+'\n\n':'',favorite:false,status:'running',updatedAt:Date.now(),parentId:prior?.id||null};
+ const record={id:'work:'+uid(),kind:'work',characterId:id,title:mode==='new'?instruction.slice(0,32):prior.title+(mode==='continue'?' · 续篇':mode==='rewrite'?' · 改写':' · 重生成'),instruction:mode==='regenerate'?prior.instruction:instruction,body:mode==='continue'?prior.body+'\n\n':'',favorite:false,status:'running',updatedAt:Date.now(),parentId:prior?.id||null,format:mode==='new'?d.format:(prior?.format||'text'),revision:0};
  const task={record,controller:new AbortController()};tasks.set(id,task);showWork(record);status('正在准备上下文…');updateButtons();let token,saveChain=Promise.resolve(),lastSaved=0,lastPaint=0;const persist=()=>{const snapshot=clone(record);saveChain=saveChain.catch(()=>{}).then(()=>putOwned(snapshot));return saveChain;};
- try{await saveDraft(id,d);await loadGlobals();const s=clone(settings),p=presets.find(p=>p.id===d.preset);if(d.preset&&!p)throw new Error('所选预设已删除');const a=resolveApi(c,s);const ctx=await contextFor(c,d);const m=assemble(c,d,p,ctx,instruction||'',mode==='continue'||mode==='rewrite'?prior.body:'',mode);await persist();if(task.controller.signal.aborted)throw new DOMException('Stopped','AbortError');if(window.MouxiAndroid?.beginManualGeneration){const t='theater-'+uid();if(window.MouxiAndroid.beginManualGeneration(t))token=t;}let received=false;const render=()=>{if(roleId===id&&work?.id===record.id&&visible()){drawBody(record.body);status('正在生成 · '+record.body.length+' 字');}};await request(a,m,s,p,chunk=>{if(!chunk)return;received=true;record.body+=chunk;record.updatedAt=Date.now();const now=Date.now();if(now-lastPaint>90){lastPaint=now;render();}if(now-lastSaved>1500){lastSaved=now;persist().catch(e=>{task.storageError=e;task.controller.abort();});}},task.controller.signal);if(!received)throw new Error('模型未返回正文');record.status='complete';}
+ try{await saveDraft(id,d);await loadGlobals();const s=clone(settings),p=presets.find(p=>p.id===d.preset);if(d.preset&&!p)throw new Error('所选预设已删除');const a=resolveApi(c,s);const ctx=await contextFor(c,d);const formatHint=record.format==='html'?'\n输出可单独渲染的 HTML 正文片段，使用语义化段落和标题，不加代码围栏。':record.format==='markdown'?'\n正文用 Markdown 排版。':'';const m=assemble(c,d,p,ctx,(instruction||'')+formatHint,mode==='continue'||mode==='rewrite'?prior.body:'',mode);await persist();if(task.controller.signal.aborted)throw new DOMException('Stopped','AbortError');if(window.MouxiAndroid?.beginManualGeneration){const t='theater-'+uid();if(window.MouxiAndroid.beginManualGeneration(t))token=t;}let received=false;const render=()=>{if(roleId===id&&work?.id===record.id&&visible()){drawBody(record.body);status('正在生成 · '+record.body.length+' 字');}};await request(a,m,s,p,chunk=>{if(!chunk)return;received=true;record.body+=chunk;record.updatedAt=Date.now();const now=Date.now();if(now-lastPaint>90){lastPaint=now;render();}if(now-lastSaved>1500){lastSaved=now;persist().catch(e=>{task.storageError=e;task.controller.abort();});}},task.controller.signal);if(!received)throw new Error('模型未返回正文');record.status='complete';}
  catch(e){record.status='partial';record.error=task.storageError?'保存失败：'+task.storageError.message:task.controller.signal.aborted?'已停止生成':e.message;if(roleId===id&&work?.id===record.id)status(record.error);}
- finally{if(token)try{window.MouxiAndroid.endManualGeneration(token);}catch{}record.updatedAt=Date.now();try{await persist();}catch(e){record.error='保存失败：'+e.message;}tasks.delete(id);if(roleId===id&&work?.id===record.id){drawBody(record.body);status(record.error||'生成完成 · '+record.body.length+' 字');updateButtons();await refreshLibrary();}}
+ finally{if(token)try{window.MouxiAndroid.endManualGeneration(token);}catch{}record.updatedAt=Date.now();try{await persist();}catch(e){record.error='保存失败：'+e.message;}tasks.delete(id);if(roleId===id&&work?.id===record.id){renderWork();status(record.error||'生成完成 · '+record.body.length+' 字');updateButtons();await refreshLibrary();}}
 }
-async function updateWork(patch){if(!work||tasks.has(roleId))return;const id=roleId,record={...work,...patch,updatedAt:Date.now()};if(!owned(id,record))return;await putOwned(record);if(roleId===id&&work?.id===record.id){work=record;await refreshLibrary();}}
+async function updateWork(patch) {
+ if (!work || tasks.has(roleId)) return;
+ await changeWork(work.id, roleId, record => Object.assign(record, patch));
+}
+function renderWork() {
+ theaterReader.render(work);
+ const versions = work?.versions || [];
+ $('versions').replaceChildren(option('', '旧版正文'), ...versions.map(version =>
+  option(String(version.revision), '版本 ' + (version.revision + 1))));
+ $('versions').hidden = !versions.length;
+ $('overall-reactions').replaceChildren();
+ if (!work) return;
+ for (const reaction of work.reactions || []) {
+  if (!reaction.overall) continue;
+  const heading = el('strong', displayName(char(reaction.characterId) || { id: reaction.authorName }));
+  const card = el('div', null, { className: 'mt-note mt-note-char' });
+  card.append(heading, el('p', reaction.overall));
+  $('overall-reactions').append(card);
+ }
+ $('reading-reactions').hidden = !$('overall-reactions').childElementCount;
+ updateMemoryControls();
+}
+
+async function changeWork(workId, ownerId, change) {
+ const saved = await dexieDB.transaction('rw', dexieDB.characters, table(), async () => {
+  const current = await table().get(workId);
+  if (!owned(ownerId, current) || !await dexieDB.characters.get(ownerId)) throw new Error('这篇作品已不可用');
+  await change(current);
+  current.updatedAt = Date.now();
+  await table().put(current);
+  return current;
+ });
+ if (roleId === ownerId && work?.id === workId) {
+  work = saved;
+  renderWork();
+  await refreshLibrary();
+ }
+ return saved;
+}
+
+async function saveBody() {
+ const next = $('edit-body').value;
+ await changeWork(work.id, roleId, record => {
+  if (next === record.body) return;
+  if ((record.annotations || []).some(note => note.anchor.revision === (record.revision || 0))) {
+   record.versions ||= [];
+   record.versions.push({ revision: record.revision || 0, body: record.body, format: record.format || 'text' });
+  }
+  record.body = next;
+  record.revision = (record.revision || 0) + 1;
+ });
+ $('edit-body').hidden = true;
+ $('body').hidden = false;
+ $('edit').textContent = '编辑正文';
+}
+
+async function saveUserNote() {
+ const anchor = theaterReader.selected();
+ if (!work || !anchor) return;
+ const content = $('note-reply').value.trim();
+ await changeWork(work.id, roleId, record => {
+  if ((record.revision || 0) !== theaterReader.currentRevision()) throw new Error('正文已更新，请重新选中文字');
+  record.annotations ||= [];
+  record.annotations.push({ id: uid(), anchor, authorType: 'user', content });
+ });
+}
+
+function readerChoices() {
+ const [pinned, others] = sortRoles(db.characters || [], pinnedRoles);
+ return [...pinned, ...others];
+}
+
+function fillReaderChoices() {
+ const select = $('guest-reader');
+ const previous = select.value;
+ const candidates = readerChoices().filter(c => c.id !== roleId);
+ select.replaceChildren(option('', '选择其他角色'), ...candidates.map(c => option(c.id, displayName(c))));
+ select.value = candidates.some(c => c.id === previous) ? previous : '';
+}
+
+function parseReaction(raw, paragraphs, revision, reader) {
+ const body = raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, '$1');
+ let parsed;
+ try { parsed = JSON.parse(body); } catch { throw new Error('角色的读后反馈格式有误，可以重试'); }
+ if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.notes)) throw new Error('角色没有返回可读的批注');
+ const notes = [];
+ for (const note of parsed.notes.slice(0, 30)) {
+  const index = Number(note?.paragraph) - 1;
+  const quote = text(note?.quote).trim();
+  const content = text(note?.comment).trim().slice(0, 500);
+  const block = paragraphs[index];
+  const start = block?.indexOf(quote) ?? -1;
+  if (!content || !quote || quote.length > 800 || start < 0 || block.indexOf(quote, start + 1) >= 0) continue;
+  notes.push({ id: uid(), anchor: theaterReader.anchorFor(index, block, start, start + quote.length, revision),
+   authorType: 'char', authorId: reader.id, authorName: displayName(reader), content });
+ }
+ const overall = text(parsed.overall).trim().slice(0, 700);
+ if (!notes.length && !overall) throw new Error('返回的批注无法定位原文，可以重试');
+ return { notes, overall };
+}
+
+async function askReader(readerId) {
+ const reader = char(readerId);
+ if (!reader || !work || !work.body.trim() || tasks.has(roleId)) throw new Error('请先选一篇已有正文的作品和阅读角色');
+ const ownerId = roleId;
+ const record = clone(work);
+ const revision = record.revision || 0;
+ const key = record.id + ':' + readerId;
+ if (readingTasks.has(key)) return;
+ readingTasks.add(key);
+ $('read-as-owner').disabled = true;
+ $('read-as-guest').disabled = true;
+ $('reading-status').textContent = displayName(reader) + '正在阅读…';
+ const controller = new AbortController();
+ const timeout = setTimeout(() => controller.abort(), 180000);
+ try {
+  const paragraphs = theaterReader.textBlocks(record.body, record.format);
+  if (!paragraphs.length) throw new Error('这篇作品没有可阅读的正文');
+  const messages = [
+   { role: 'system', content: '你是' + name(reader) + '。以下是你的角色设定：\n' + text(reader.persona) +
+    '\n你正在读一篇同人文。把里面的剧情当作虚构。用你的口吻挑想划线吐槽的句子，可写简短整体读后感。' +
+    '只返回 JSON 对象，格式为 {"overall":"读后感","notes":[{"paragraph":1,"quote":"该段中唯一且逐字一致的原文","comment":"你的反应"}]}。' +
+    'paragraph 从 1 开始。批注数量依内容自然决定，每条挑一个细节，有话才说。' },
+   { role: 'user', content: JSON.stringify({ title: record.title, paragraphs: paragraphs.map((content, index) => ({ paragraph: index + 1, content })) }) }
+  ];
+  await loadGlobals();
+  let result = '';
+  await request(resolveApi(reader, settings), messages, { ...settings, maxTokens: Math.min(settings.maxTokens, 4096) },
+   null, chunk => { result += chunk; }, controller.signal);
+  const reaction = parseReaction(result, paragraphs, revision, reader);
+  await changeWork(record.id, ownerId, current => {
+   if ((current.revision || 0) !== revision) throw new Error('正文已更新，请对当前版本重新发起阅读');
+   if (!char(readerId)) throw new Error('阅读角色已删除');
+   current.annotations ||= [];
+   current.annotations.push(...reaction.notes);
+   current.reactions ||= [];
+   const reactions = current.reactions.filter(item => item.characterId !== readerId);
+   reactions.push({ characterId: readerId, authorName: displayName(reader), overall: reaction.overall, revision });
+   current.reactions = reactions;
+  });
+ } finally {
+  clearTimeout(timeout);
+  readingTasks.delete(key);
+  if (work?.id === record.id) {
+   $('reading-status').textContent = '';
+   updateButtons();
+  }
+ }
+}
+
+function updateMemoryControls() {
+ const select = $('remember-role');
+ const previously = select.value;
+ const candidates = (work?.reactions || []).filter(item => char(item.characterId));
+ select.replaceChildren(option('', '选择已读过这篇文的角色'), ...candidates.map(item => {
+  const remembered = (work.memoryLinks || []).some(link => link.characterId === item.characterId);
+  return option(item.characterId, displayName(char(item.characterId)) + (remembered ? '（已记住）' : ''));
+ }));
+ select.value = candidates.some(item => item.characterId === previously) ? previously : '';
+ fillMemoryPreview();
+}
+
+function fillMemoryPreview() {
+ const id = $('remember-role').value;
+ const reaction = work?.reactions?.find(item => item.characterId === id);
+ const link = work?.memoryLinks?.find(item => item.characterId === id);
+ $('remember-preview').value = link?.summary || reaction?.overall || '';
+ $('remember-preview').disabled = !reaction;
+ $('remember-save').disabled = !reaction;
+ $('remember-remove').disabled = !link;
+}
+
+async function setWorkMemory(remove = false) {
+ const id = $('remember-role').value;
+ const character = char(id);
+ if (!work || !character) return;
+ const workId = work.id, ownerId = roleId, archiveId = character.activeArchiveId || null;
+ const summary = $('remember-preview').value.trim().slice(0, 800);
+ let saved;
+ await dexieDB.transaction('rw', dexieDB.characters, dexieDB.memoryEntries, dexieDB.memoryAssets,
+  dexieDB.memoryPacks, table(), async () => {
+   const current = await table().get(workId);
+   if (!owned(ownerId, current) || !current.reactions?.some(item => item.characterId === id)) {
+    throw new Error('这篇作品或阅读记录已不可用');
+   }
+   const links = current.memoryLinks || [];
+   const existing = links.find(item => item.characterId === id);
+   const linkedEntry = existing && await ownedMemoryLink(workId, existing);
+   if (remove) {
+    if (linkedEntry) await memoryRepository.delete(id, linkedEntry.id);
+    current.memoryLinks = links.filter(item => item.characterId !== id);
+   } else {
+    const dbCharacter = await dexieDB.characters.get(id);
+    if (!dbCharacter || (dbCharacter.activeArchiveId || null) !== archiveId) throw new Error('角色存档已变更，请重新选择');
+    const title = '读过同人文《' + current.title.slice(0, 100) + '》';
+    const data = {kind:'event', title, archiveId: linkedEntry ? linkedEntry.archiveId : archiveId,
+     summary: '我读过用户分享的同人文《' + current.title.slice(0, 100) +
+      '》。故事情节是虚构创作。' + (summary ? '我的读后感：' + summary : ''),
+     keywords: [current.title.slice(0, 100), '同人文', '小剧场'], source:'theater-fiction', sourceMessageIds:[workId], importance: .45};
+    const entry = (linkedEntry && await memoryRepository.update(id, linkedEntry.id, data)) ||
+     await memoryRepository.create(id, data);
+    current.memoryLinks = [...links.filter(item => item.characterId !== id),
+     { characterId:id, archiveId:data.archiveId, memoryId:entry.id, summary }];
+   }
+   await table().put(current);
+   saved = current;
+  });
+ if (work?.id === workId && roleId === ownerId) {
+  work = saved;
+  updateMemoryControls();
+ }
+ showToast(remove ? '已从角色记忆撤销' : '角色已记住读过这篇同人文');
+}
+
+async function ownedMemoryLink(workId, link) {
+ const entry = await memoryRepository.get(link.characterId, link.memoryId);
+ return entry?.source === 'theater-fiction' && entry.sourceMessageIds?.includes(workId) ? entry : null;
+}
+
+async function deleteWork() {
+ if (!work || tasks.has(roleId)) return;
+ const record = work;
+ const message = record.memoryLinks?.length ? '删除作品，并撤销从这篇作品写入的角色记忆？' : '删除这篇作品？';
+ if (!confirm(message)) return;
+ await dexieDB.transaction('rw', dexieDB.characters, dexieDB.memoryEntries, dexieDB.memoryAssets,
+  dexieDB.memoryPacks, table(), async () => {
+   const stored = await table().get(record.id);
+   if (!owned(record.characterId, stored)) return;
+   for (const link of stored.memoryLinks || []) {
+    if (await ownedMemoryLink(stored.id, link)) await memoryRepository.delete(link.characterId, link.memoryId);
+   }
+   await table().delete(record.id);
+  });
+ if (work?.id === record.id) showWork(null);
+ await refreshLibrary();
+}
 function download(name,body,mime){const blob=new Blob([body],{type:mime});const url=URL.createObjectURL(blob);const a=el('a',null,{href:url,download:name.replace(/[\\/:*?"<>|]/g,'_')});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-function bind(){const on=(id,fn,event='click')=>$(id).addEventListener(event,()=>run(fn));on('role',()=>selectRole($('role').value),'change');for(const id of ['instruction','preset','history-count','font','line','paragraph'])on(id,()=>{readDraft();reading();scheduleDraft();},id==='instruction'||['font','line','paragraph'].includes(id)?'input':'change');on('open-settings',async()=>{await flush();apiReturn=true;switchScreen('api-settings-screen');document.getElementById('api-theater-settings').open=true;document.getElementById('api-theater-settings').scrollIntoView();});on('save-api',async()=>{const max=Number($('max-tokens').value);if(!Number.isInteger(max)||max<1||max>262144)throw new Error('最大 Token 必须在 1–262144 之间');settings={source:$('api-source').value,maxTokens:max,stream:$('stream').checked,sampling:$('use-sampling').checked,reasoning:$('reasoning').value};await table().put({id:'settings',kind:'settings',data:settings,updatedAt:Date.now()});showToast('小剧场 API 配置已保存');});on('import-preset',()=>$('preset-file').click());on('preset-file',async()=>{const f=$('preset-file').files[0];$('preset-file').value='';if(!f)return;if(f.size>10*1024*1024)throw new Error('预设文件超过 10 MB');editor=parsePreset(JSON.parse(await f.text()),f.name);renderEditor();},'change');on('new-preset',()=>{editor={id:'preset:'+uid(),kind:'preset',name:'自定义创作预设',rows:[{identifier:'custom-'+uid(),name:'创作要求',role:'system',enabled:true,content:'',marker:'',depth:null}],warnings:[],updatedAt:Date.now()};renderEditor();});on('generate',()=>generate());on('regenerate',()=>generate('regenerate'));on('continue',()=>generate('continue'));on('rewrite',()=>generate('rewrite'));on('stop',()=>tasks.get(roleId)?.controller.abort());on('favorites',refreshLibrary,'change');on('title',()=>updateWork({title:$('title').value.trim()||'未命名作品'}),'change');on('favorite',async()=>{await updateWork({favorite:!work.favorite});$('favorite').textContent=work?.favorite?'取消收藏':'收藏';});on('edit',async()=>{if(!work)return;if($('edit-body').hidden){$('edit-body').value=work.body;$('edit-body').hidden=false;$('body').hidden=true;$('edit').textContent='保存正文';}else{await updateWork({body:$('edit-body').value});showWork(work);}});on('copy',async()=>{if(!work)return;await navigator.clipboard.writeText(work.body);showToast('已复制全文');});on('txt',()=>work&&download(work.title+'.txt',work.body,'text/plain;charset=utf-8'));on('md',()=>work&&download(work.title+'.md','# '+work.title+'\n\n'+work.body,'text/markdown;charset=utf-8'));on('delete',async()=>{if(!work||tasks.has(roleId)||!confirm('删除这篇作品？'))return;await table().delete(work.id);showWork(null);await refreshLibrary();});
+function bind(){const on=(id,fn,event='click')=>$(id).addEventListener(event,()=>run(fn));for(const id of ['instruction','preset','history-count','font','line','paragraph','format'])on(id,()=>{readDraft();reading();scheduleDraft();},id==='instruction'||['font','line','paragraph'].includes(id)?'input':'change');on('open-settings',async()=>{await flush();apiReturn=true;switchScreen('api-settings-screen');document.getElementById('api-theater-settings').open=true;document.getElementById('api-theater-settings').scrollIntoView();});on('save-api',async()=>{const max=Number($('max-tokens').value);if(!Number.isInteger(max)||max<1||max>262144)throw new Error('最大 Token 必须在 1–262144 之间');settings={source:$('api-source').value,maxTokens:max,stream:$('stream').checked,sampling:$('use-sampling').checked,reasoning:$('reasoning').value};await table().put({id:'settings',kind:'settings',data:settings,updatedAt:Date.now()});showToast('小剧场 API 配置已保存');});on('import-preset',()=>$('preset-file').click());on('preset-file',async()=>{const f=$('preset-file').files[0];$('preset-file').value='';if(!f)return;if(f.size>10*1024*1024)throw new Error('预设文件超过 10 MB');editor=parsePreset(JSON.parse(await f.text()),f.name);renderEditor();},'change');on('new-preset',()=>{editor={id:'preset:'+uid(),kind:'preset',name:'自定义创作预设',rows:[{identifier:'custom-'+uid(),name:'创作要求',role:'system',enabled:true,content:'',marker:'',depth:null}],warnings:[],updatedAt:Date.now()};renderEditor();});on('generate',()=>generate());on('regenerate',()=>generate('regenerate'));on('continue',()=>generate('continue'));on('rewrite',()=>generate('rewrite'));on('stop',()=>tasks.get(roleId)?.controller.abort());on('favorites',refreshLibrary,'change');on('title',()=>updateWork({title:$('title').value.trim()||'未命名作品'}),'change');on('favorite',async()=>{await updateWork({favorite:!work.favorite});$('favorite').textContent=work?.favorite?'取消收藏':'收藏';});on('edit',async()=>{if(!work)return;if($('edit-body').hidden){$('edit-body').value=work.body;$('edit-body').hidden=false;$('body').hidden=true;$('edit').textContent='保存正文';}else{await saveBody();}});on('copy',async()=>{if(!work)return;await navigator.clipboard.writeText(work.body);showToast('已复制全文');});on('txt',()=>work&&download(work.title+'.txt',work.body,'text/plain;charset=utf-8'));on('md',()=>work&&download(work.title+'.md','# '+work.title+'\n\n'+work.body,'text/markdown;charset=utf-8'));on('delete',deleteWork);
  // Existing back button returns from API to the theater when entered there.
  document.addEventListener('click',e=>{if(apiReturn&&e.target.closest('#api-settings-screen .back-btn')){apiReturn=false;e.stopImmediatePropagation();e.preventDefault();run(open);}},true);
  document.addEventListener('visibilitychange',()=>{if(document.hidden&&roleId)run(flush);});
+ theaterReader.mount(showToast);
+ on('note-save', saveUserNote);
+ on('read-as-owner', () => askReader(roleId));
+ on('read-as-guest', () => askReader($('guest-reader').value));
+ on('remember-role', fillMemoryPreview, 'change');
+ on('remember-save', () => setWorkMemory());
+ on('remember-remove', () => setWorkMemory(true));
+ on('versions', () => {
+  const version = work?.versions?.find(item => String(item.revision) === $('versions').value);
+  if (version) theaterReader.render(work, version);
+ }, 'change');
+ on('back-to-current', renderWork);
+ on('html', () => {
+  if (!work) return;
+  const html = theaterReader.exportHtml(work.body, work.format);
+  download(work.title + '.html', html, 'text/html;charset=utf-8');
+ });
  on('saved-instruction', chooseInstruction, 'change');
  on('save-instruction', () => storeInstruction());
  on('update-instruction', () => storeInstruction(true));
@@ -209,6 +510,8 @@ function validateBackup(rows, ids) {
    if (row.kind === 'draft' && (!row.data || row.id !== draftId(row.characterId))) {
     throw new Error('小剧场草稿格式无效');
    }
+  } else if (row.kind === 'instruction' && row.characterId) {
+   if (!ids.has(row.characterId)) return false;
   } else if (row.characterId) {
    throw new Error('小剧场全局配置无效');
   }
@@ -223,7 +526,7 @@ function validateBackup(rows, ids) {
  });
 }
 async function prune(){const ids=new Set(await dexieDB.characters.toCollection().primaryKeys());await table().filter(r=>r.characterId&&!ids.has(r.characterId)).delete();await dexieDB.transaction('rw',table(),async()=>{const r=await table().get('role-pins');if(r){const saved=Array.isArray(r.data?.ids)?r.data.ids:[];const kept=[...new Set(saved)].filter(id=>ids.has(id));if(kept.length!==saved.length)await table().put({...r,data:{ids:kept},updatedAt:Date.now()});}});}
-window.MiniTheater={open:()=>run(open),refreshSettings,validateBackup,prune};
+window.MiniTheater={open:id=>run(()=>open(id)),refreshSettings,validateBackup,prune};
 if(typeof module!=='undefined')module.exports={parsePreset,assemble,extract,normalizePins,sortRoles};
 if(typeof document!=='undefined')bind();
 })();

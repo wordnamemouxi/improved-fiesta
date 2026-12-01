@@ -186,7 +186,7 @@ async function checkBackupReminder() {
 async function checkAutoReply() {
     const now = Date.now();
     for (const char of db.characters) {
-        if (char.autoReply && char.autoReply.enabled) {
+        if (char.autoReply && char.autoReply.enabled && !callContinuity.busy(char, 'private')) {
             const intervalMs = (char.autoReply.interval || 60) * 60 * 1000;
             const lastTriggerTime = char.autoReply.lastTriggerTime || 0;
             
@@ -446,6 +446,7 @@ function setupPeekDelegationFallback() {
     const retry = document.getElementById('peek-load-retry');
     const close = document.getElementById('peek-load-close');
     let request = 0;
+    let selectedPeekAction = null;
     const formatMB = amount => (amount / 1024 / 1024).toFixed(2) + ' MB';
 
     function setProgress(message, received, total) {
@@ -466,16 +467,14 @@ function setupPeekDelegationFallback() {
         overlay.classList.remove('visible');
     }
 
-    async function openPeek() {
+    async function preparePeekAction(button) {
         const chatId = currentChatId;
         if (currentChatType === 'group' || !db.characters.some(chat => chat.id === chatId)
             || !document.getElementById('chat-room-screen')?.classList.contains('active')) return;
         if (currentChatType !== 'private') currentChatType = 'private';
-        if (window.__uwuPeekFeatureReady) {
-            hideLoader();
-            menu.classList.add('visible');
-            return;
-        }
+        if (window.__uwuPeekFeatureReady) return;
+        selectedPeekAction = button;
+        menu.classList.remove('visible');
 
         const isSameChat = () => currentChatId === chatId && currentChatType === 'private'
             && document.getElementById('chat-room-screen')?.classList.contains('active');
@@ -497,15 +496,35 @@ function setupPeekDelegationFallback() {
         }
         if (activeRequest !== request) return;
         hideLoader();
-        if (isSameChat()) menu.classList.add('visible');
+        if (isSameChat()) button.click();
     }
 
+    for (const button of menu.querySelectorAll('#peek-menu-phone-btn, #peek-menu-moments-btn')) {
+        button.addEventListener('click', event => {
+            if (window.__uwuPeekFeatureReady) return;
+            event.stopImmediatePropagation();
+            void preparePeekAction(button);
+        }, true);
+    }
+    menu.querySelector('#peek-menu-theater-btn').addEventListener('click', () => {
+        if (currentChatType !== 'private' || !currentChatId) return;
+        menu.classList.remove('visible');
+        window.MiniTheater.open(currentChatId);
+    });
+    menu.addEventListener('click', event => {
+        if (event.target === menu || event.target.closest('#peek-menu-cancel-btn')) menu.classList.remove('visible');
+    });
     close.addEventListener('click', hideLoader);
-    retry.addEventListener('click', openPeek);
+    retry.addEventListener('click', () => {
+        if (selectedPeekAction) void preparePeekAction(selectedPeekAction);
+    });
     overlay.addEventListener('click', event => {
         if (event.target === overlay) hideLoader();
     });
     document.addEventListener('click', event => {
-        if (event.target?.closest?.('#peek-btn')) openPeek();
+        if (!event.target?.closest?.('#peek-btn') || currentChatType === 'group'
+                || !db.characters.some(chat => chat.id === currentChatId)) return;
+        currentChatType = 'private';
+        menu.classList.add('visible');
     });
 }

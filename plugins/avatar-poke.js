@@ -435,7 +435,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (typeof window.handleAiReplyContent === 'function' && !window.handleAiReplyContent.__aiPokeWrapped) {
             const origHandle = window.handleAiReplyContent;
-            const wrapped = async function (fullResponse, chat, targetChatId, targetChatType, isBackground = false) {
+            const wrapped = async function (fullResponse, chat, targetChatId, targetChatType, isBackground = false, callGuard) {
                 let processed = fullResponse;
                 if (typeof processed === 'string' && targetChatType === 'private' && chat) {
                     const thinkEnd = processed.lastIndexOf('</thinking>');
@@ -446,7 +446,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         processed = head + body;
                     }
                 }
-                return origHandle.call(this, processed, chat, targetChatId, targetChatType, isBackground);
+                return origHandle.call(this, processed, chat, targetChatId, targetChatType, isBackground, callGuard);
             };
             wrapped.__aiPokeWrapped = true;
             window.handleAiReplyContent = wrapped;

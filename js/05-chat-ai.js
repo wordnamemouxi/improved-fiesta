@@ -647,7 +647,8 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
         wrapper.className = 'message-wrapper system-notification';
         if (message.isContextDisabled) wrapper.classList.add('context-disabled');
         
-        const title = type === '视频' ? '视频通话结束' : '语音通话结束';
+        const status = { connected: '已接通', ended: '结束', missed: '未接', rejected: '已拒接', cancelled: '已取消' };
+        const title = type + '通话' + (status[message.callStatus] || '结束');
 
         // 直接设置 wrapper 内容，模仿系统通知
         wrapper.innerHTML = `
@@ -1774,6 +1775,7 @@ async function createBranchArchiveAtMessage(messageId) {
 
 function isChatArchiveBusy(chat) {
     const call = window.VideoCallModule?.state;
+    if (call?.incomingCall?.chat === chat) return true;
     return __uwuInFlightChatIds.has(chat.id)
         || window.VoiceInputPlugin?.isRecordingFor(chat.id, currentChatType)
         || (call?.isCallActive && call.currentChat === chat);
@@ -3051,13 +3053,7 @@ async function getCallReply(chat, callType, callContext, onStreamUpdate) {
             systemPrompt += `<剧情记忆>\n这是你需要长期记住的、我们之间发生过的往事背景：\n${favoritedJournals}\n</剧情记忆>\n\n`;
         }
         
-        // --- 注入最近聊天记录 ---
-        const maxMemory = chat.maxMemory || 20;
-        let recentHistory = chat.history.slice(-maxMemory);
-        if (typeof filterHistoryForAI === 'function') {
-            recentHistory = filterHistoryForAI(chat, recentHistory);
-        }
-        recentHistory = recentHistory.filter(m => !m.isContextDisabled);
+        const recentHistory = callContinuity.recent(chat);
 
         if (recentHistory.length > 0) {
             const historyText = recentHistory.map(m => {
@@ -3134,16 +3130,7 @@ async function getCallReply(chat, callType, callContext, onStreamUpdate) {
         }
         systemPrompt += `</memoir>\n\n`
 
-        // --- 注入最近聊天记录 ---
-        const maxMemory = chat.maxMemory || 20;
-        let recentHistory = chat.history.slice(-maxMemory);
-        
-        // 使用通用过滤函数
-        if (typeof filterHistoryForAI === 'function') {
-            recentHistory = filterHistoryForAI(chat, recentHistory);
-        }
-        // 再次过滤掉不应进入上下文的消息
-        recentHistory = recentHistory.filter(m => !m.isContextDisabled);
+        const recentHistory = callContinuity.recent(chat);
 
         if (recentHistory.length > 0) {
             const historyText = recentHistory.map(m => {
@@ -3223,9 +3210,8 @@ async function getCallReply(chat, callType, callContext, onStreamUpdate) {
     let callMemory;
     if (useCallMemory) {
         try {
-            const spoken = callContext.map(message => ({ role: message.role === 'ai' ? 'assistant' : 'user',
-                content: ['voice', 'visual'].includes(message.type) ? message.content.replace(/^\[\s*|\s*\]$/g, '') : '' }));
-            callMemory = await memoryPrompt.prepare(chat, spoken, systemPrompt);
+            const cues = callContinuity.recallInput(callContinuity.recent(chat), callContext);
+            callMemory = await memoryPrompt.prepare(chat, cues, systemPrompt);
             systemPrompt += callMemory?.text ?? '';
         } catch (error) {
             if (settings.debug) console.warn('通话记忆检索失败', error);
@@ -3671,6 +3657,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
     }
 
     __uwuInFlightChatIds.add(chatId);
+    let callGuard;
     if (!isBackground) {
         isGenerating = true;
         getReplyBtn.disabled = true;
@@ -3682,6 +3669,10 @@ async function getAiReply(chatId, chatType, isBackground = false) {
     }
 
     try {
+        if (isBackground) {
+            callGuard = await callContinuity.guard(chat, chatType);
+            if (!callGuard) return;
+        }
         let systemPrompt, requestBody, preparedMemory;
         const memorySettings = chatType === 'private' ? memoryManagement.settingsFor(chat) : null;
         let historySlice = chat.history.slice(-chat.maxMemory);
@@ -3723,6 +3714,11 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         }
         
         if (chatType === 'private') systemPrompt += peekWallet.chatContext(chat, historySlice);
+        const lastCall = [...(chat.callHistory || [])].reverse().find(record => record.status);
+        if (lastCall) {
+            const status = { connected: '已接通', ended: '已接通后结束', missed: '未接', rejected: '已拒接', cancelled: '已取消、未接通' };
+            systemPrompt += '\n最近一次通话的系统记录：' + status[lastCall.status] + '。依系统记录判断是否接听。\n';
+        }
 
         if (chatType === 'group' && chat.sharedMemory?.enabled) {
             const shared = memoryPrompt.build(memoryEngine.retrieveGroup(chat, historySlice), { maxEntries: 3, tokenBudget: 240 });
@@ -4163,6 +4159,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${key}`
         };
+        if (callGuard && !await callGuard()) return;
         const response = await fetch(endpoint, {
             method: 'POST',
             headers: headers,
@@ -4176,7 +4173,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         
         let completed;
         if (streamEnabled) {
-            completed = await processStream(response, chat, provider, chatId, chatType, isBackground);
+            completed = await processStream(response, chat, provider, chatId, chatType, isBackground, callGuard);
         } else {
             let result;
             try {
@@ -4203,7 +4200,8 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             
             fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
             
-            await handleAiReplyContent(fullResponse, chat, chatId, chatType, isBackground);
+            if (callGuard && !await callGuard()) return;
+            await handleAiReplyContent(fullResponse, chat, chatId, chatType, isBackground, callGuard);
             completed = { usage: memoryPrompt.parseUsage(result) };
         }
         if (completed && preparedMemory) {
@@ -4232,7 +4230,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
     }
 }
 
-async function processStream(response, chat, apiType, targetChatId, targetChatType, isBackground = false) {
+async function processStream(response, chat, apiType, targetChatId, targetChatType, isBackground = false, callGuard) {
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let fullResponse = "", nativeReasoning = "", accumulatedChunk = "", usage = null;
     for (; ;) {
@@ -4277,7 +4275,8 @@ async function processStream(response, chat, apiType, targetChatId, targetChatTy
         }
     }
     fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
-    await handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground);
+    if (callGuard && !await callGuard()) return;
+    await handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
     return { usage };
 }
 
@@ -4333,7 +4332,8 @@ function normalizeThinkingEnvelope(fullResponse, nativeReasoning = '') {
     return text;
 }
 
-async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground = false) {
+async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground = false, callGuard) {
+    if (callGuard && !await callGuard()) return;
     const rawResponse = fullResponse;
     let autoAirDropMessage;
     function addReplyBubble(message) {
@@ -4424,6 +4424,7 @@ async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChat
         let remainingMessages = [];
 
         for (const item of messagesToProcess) {
+            if (callGuard && !await callGuard()) return;
             const content = item.content.trim();
             momentPostWithImageMatch = content.match(momentPostWithImageRegex);
             momentPostMatch = content.match(momentPostRegex);
@@ -4585,6 +4586,7 @@ async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChat
         let firstMessageProcessed = false;
 
         for (const item of messages) {
+            if (callGuard && !await callGuard()) break;
             // 自动剔除不存在的表情包
             const stickerRegex = /\[(?:.*?的)?表情包：(.+?)\]/i;
             const stickerMatch = item.content.match(stickerRegex);
@@ -4696,6 +4698,7 @@ async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChat
             if (!isBackground) {
                 const delay = firstMessageProcessed ? (900 + Math.random() * 1300) : (400 + Math.random() * 400);
                 await new Promise(resolve => setTimeout(resolve, delay));
+                if (callGuard && !await callGuard()) break;
                 
                 // 如果开启了多条消息提示音，且不是第一条消息（第一条已由系统默认逻辑播放），则播放提示音
                 if (firstMessageProcessed && db.multiMsgSoundEnabled && db.globalReceiveSound) {
@@ -4938,6 +4941,7 @@ async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChat
             }
         }
 
+        if (callGuard && !await callGuard()) return;
         await saveSingleChatFast(chat, targetChatType);
         if (chat.autoAirDropEnabled && autoAirDropMessage) {
             void receiveAirDropPhoto(autoAirDropMessage.id, chat);

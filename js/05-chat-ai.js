@@ -3733,6 +3733,11 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             systemPrompt += "\n\n以下为当前聊天记录：\n";
         }
 
+        const voiceConfig = window.VoiceInputPlugin?.loadConfig();
+        if (voiceConfig?.mode === 'whisper' && voiceConfig.analyzeProsody && window.MouxiVoiceProsody) {
+            historySlice = historySlice.map(window.MouxiVoiceProsody.addToContext);
+        }
+
         if (provider === 'gemini') {
             let lastMsgTimeForAI = 0;
             let lastTimeMarkerForAI = 0;

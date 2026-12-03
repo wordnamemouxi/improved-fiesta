@@ -2541,13 +2541,18 @@ async function openAirDropHistory(charId) {
     }
 }
 ;
-function generatePrivateSystemPrompt(character, { legacyJournalInjection = true, history = [] } = {}) {
+function generatePrivateSystemPrompt(character, { legacyJournalInjection = true, history = [], diagnostic = null } = {}) {
     const worldBooks = worldBookContext.select(character.worldBookIds, history);
     const journals = legacyJournalInjection ? (character.memoryJournals || []) : [];
     const worldBooksLimitBreak = worldBooks.filter(wb => wb.position === 'limit_break').map(wb => wb.content).join('\n');
     const worldBooksBefore = worldBooks.filter(wb => wb.position === 'before').map(wb => wb.content).join('\n');
     const worldBooksAfter = worldBooks.filter(wb => wb.position === 'after').map(wb => wb.content).join('\n');
     const worldBooksGuidelines = worldBooks.filter(wb => wb.position === 'guidelines').map(wb => wb.content).join('\n');
+    if (diagnostic) {
+        diagnostic.world = [worldBooksLimitBreak, worldBooksBefore, worldBooksAfter, worldBooksGuidelines];
+        diagnostic.persona = [character.persona, character.myPersona];
+        diagnostic.legacyMemory = journals.filter(j=>j.isFavorited).map(j=>j.content);
+    }
     const now = new Date();
     const currentTime = `${now.getFullYear()}年${pad(now.getMonth() + 1)}月${pad(now.getDate())}日 ${pad(now.getHours())}:${pad(now.getMinutes())}`;
     
@@ -3681,7 +3686,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
     }
 
     __uwuInFlightChatIds.add(chatId);
-    let callGuard;
+    let callGuard, usageReport, usageFinished = false;
     if (!isBackground) {
         isGenerating = true;
         getReplyBtn.disabled = true;
@@ -3698,6 +3703,8 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             if (!callGuard) return;
         }
         let systemPrompt, requestBody, preparedMemory;
+        const diagnosticParts = {};
+        let theaterStats = {compacted:0,saved:0,full:0};
         const memorySettings = chatType === 'private' ? memoryManagement.settingsFor(chat) : null;
         let historySlice = chat.history.slice(-chat.maxMemory);
         
@@ -3713,9 +3720,23 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             return true;
         });
 
+        if (chatType === 'private' && historySlice.some(m=>m.theaterReading)) {
+            theaterStats.full = historySlice.filter(m=>m.theaterReading).length;
+            if (memorySettings?.enabled && window.MouxiRequestDiagnostics) {
+                try {
+                    const archiveId = chat.activeArchiveId;
+                    const entries = await memoryRepository.listForArchive(chat.id, archiveId);
+                    if (chat.activeArchiveId === archiveId) {
+                        const projection = window.MouxiRequestDiagnostics.projectTheater(historySlice, entries, archiveId);
+                        historySlice = projection.history;
+                        theaterStats = projection.stats;
+                    }
+                } catch (error) { console.warn('小剧场上下文优化已跳过',error); }
+            }
+        }
         if (chatType === 'private') {
             systemPrompt = generatePrivateSystemPrompt(chat, {
-                legacyJournalInjection: !memorySettings.enabled || memorySettings.legacyJournalInjection, history: historySlice
+                legacyJournalInjection: !memorySettings.enabled || memorySettings.legacyJournalInjection, history: historySlice, diagnostic: diagnosticParts
             });
         } else {
             // generateGroupSystemPrompt 应该在 group_chat.js 中定义
@@ -3726,6 +3747,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             }
         }
 
+        diagnosticParts.base = systemPrompt;
         // 检查系统提示词中是否包含聊天记录占位符
         const hasHistoryPlaceholder = systemPrompt.includes('【动态插入: 聊天记录】');
         if (memorySettings?.enabled) {
@@ -3761,7 +3783,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         if (provider === 'gemini') {
             let lastMsgTimeForAI = 0;
             let lastTimeMarkerForAI = 0;
-            const contents = historySlice.map(msg => {
+            let contents = historySlice.map(msg => {
                 const role = msg.role === 'assistant' ? 'model' : 'user';
                 
                 let prefix = '';
@@ -4184,6 +4206,12 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             Authorization: `Bearer ${key}`
         };
         if (callGuard && !await callGuard()) return;
+        try {
+            usageReport = window.MouxiRequestDiagnostics?.begin(requestBody, {
+                ...diagnosticParts, model, chat: chat.remarkName || chat.realName || chat.name || '',
+                background: isBackground, history: historySlice, memory: preparedMemory?.text || '', theater: theaterStats
+            });
+        } catch (error) { console.warn('请求诊断已跳过',error); }
         const response = await fetch(endpoint, {
             method: 'POST',
             headers: headers,
@@ -4226,8 +4254,12 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             
             if (callGuard && !await callGuard()) return;
             await handleAiReplyContent(fullResponse, chat, chatId, chatType, isBackground, callGuard);
-            completed = { usage: memoryPrompt.parseUsage(result) };
+            completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
         }
+        try {
+            window.MouxiRequestDiagnostics?.finish(usageReport, completed?.usage, completed ? '完成' : '未完成', completed?.estimatedOutput);
+            usageFinished = true;
+        } catch (error) { console.warn('请求用量更新已跳过',error); }
         if (completed && preparedMemory) {
             await memoryPrompt.complete(chatId, preparedMemory, completed.usage).catch(error => {
                 if (preparedMemory.debug) console.warn('长期记忆统计保存失败', error);
@@ -4247,6 +4279,9 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             return { apiError: classifyApiError(error) };
         }
     } finally {
+        if (!usageFinished && usageReport) {
+            try { window.MouxiRequestDiagnostics?.finish(usageReport,null,'未完成'); } catch {}
+        }
         __uwuInFlightChatIds.delete(chatId);
         if (!isBackground && currentChatId === chatId) {
             isGenerating = false;
@@ -4304,7 +4339,7 @@ async function processStream(response, chat, apiType, targetChatId, targetChatTy
     fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
     if (callGuard && !await callGuard()) return;
     await handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
-    return { usage };
+    return { usage, estimatedOutput: countTextTokens(fullResponse) };
 }
 
 function extractNativeReasoningText(packetOrResult, isStream = false) {

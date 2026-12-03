@@ -178,7 +178,15 @@ const theaterReader = (() => {
         $('note-quote').textContent = '“' + anchor.quote + '”';
         const list = $('note-list');
         list.replaceChildren();
-        for (const note of annotations) {
+        const ordered=[],seen=new Set();
+        const appendNote=note=>{if(!seen.has(note.id)){seen.add(note.id);ordered.push(note);}};
+        for(const note of annotations){
+            if(note.replyTo)continue;
+            appendNote(note);
+            for(const reply of annotations.filter(n=>n.replyTo===note.id))appendNote(reply);
+        }
+        for(const note of annotations)appendNote(note);
+        for (const note of ordered) {
             const card = document.createElement('div');
             card.className = 'mt-note mt-note-' + note.authorType;
             const byline = document.createElement('div');
@@ -200,6 +208,13 @@ const theaterReader = (() => {
                 if (image.hasAttribute('src')) byline.append(image);
             }
             byline.append(authorCaption(note));
+            if(note.authorType==='char'&&note.replyTo){
+                card.style.marginInlineStart='14px';
+                const replyLabel=document.createElement('small');
+                replyLabel.textContent=' · 回复你的批注';
+                replyLabel.style.opacity='0.75';
+                byline.append(replyLabel);
+            }
             const body = document.createElement('div');
             body.textContent = note.content || '划了一条线';
             card.append(byline, body);

@@ -279,7 +279,11 @@
     function getVoiceTarget() {
         if (typeof currentChatId === 'undefined' || !currentChatId
             || typeof currentChatType === 'undefined' || !['private', 'group'].includes(currentChatType)) return null;
-        return { id: currentChatId, type: currentChatType };
+        const target = { id: currentChatId, type: currentChatType };
+        const chat = findVoiceChat(target);
+        if (!chat) return null;
+        if (typeof ensureChatArchives === 'function') ensureChatArchives(chat);
+        return { ...target, archiveId: chat.activeArchiveId };
     }
 
     function findVoiceChat(target) {
@@ -287,8 +291,15 @@
         return chats?.find(chat => chat.id === target.id);
     }
 
+    function voiceArchive(chat, target) {
+        if (!chat || !target.archiveId) return null;
+        return chat.activeArchiveId === target.archiveId
+            ? chat : chat.archives?.find(archive => archive.id === target.archiveId)?.data;
+    }
+
     function isVoiceTargetOpen(target) {
-        return getVoiceTarget()?.id === target.id && currentChatType === target.type
+        const opened = getVoiceTarget();
+        return opened?.id === target.id && opened?.archiveId === target.archiveId && currentChatType === target.type
             && document.getElementById('chat-room-screen')?.classList.contains('active');
     }
 
@@ -305,11 +316,12 @@
         const clean = (text || '').trim();
         if (!clean || !target) return;
         const chat = findVoiceChat(target);
-        if (!chat) return;
+        if (!voiceArchive(chat, target)) throw new Error('原录音存档不存在，无法写入');
 
         if (cfg.sendAsText) {
             if (isVoiceTargetOpen(target) && fillVoiceDraft(clean, true)) return;
-            chat.voiceInputDraft = [chat.voiceInputDraft, clean].filter(Boolean).join('\n');
+            const archive = voiceArchive(chat, target);
+            archive.voiceInputDraft = [archive.voiceInputDraft, clean].filter(Boolean).join('\n');
             await window.saveSingleChatFast(chat, target.type);
             window.showToast?.('转写已保存到原会话的草稿');
             return;
@@ -331,16 +343,18 @@
             }
         }
 
-        if (findVoiceChat(target) !== chat) {
-            if (message.hasVoiceRecording) await voiceRecordings().delete(id);
+        const archive = findVoiceChat(target) === chat && voiceArchive(chat, target);
+        if (!archive) {
+            window.showToast?.('原录音存档已不存在，录音未写入其他会话');
             return;
         }
-        chat.history ||= [];
-        chat.history.push(message);
+        archive.history ||= [];
+        archive.history.push(message);
         try {
             await window.saveSingleChatFast(chat, target.type);
         } catch (error) {
-            chat.history = chat.history.filter(item => item.id !== id);
+            const original = voiceArchive(chat, target);
+            if (original) original.history = original.history.filter(item => item.id !== id);
             if (message.hasVoiceRecording) {
                 await voiceRecordings().delete(id).catch(cleanupError => console.warn('[VoiceInput] Recording cleanup failed:', cleanupError));
             }
@@ -555,7 +569,7 @@
         if (recordingSession) return;
         const target = getVoiceTarget();
         if (!target || !findVoiceChat(target)) return;
-        const session = { target, cfg: loadConfig(), released: false, cancelled: false };
+        const session = { id: globalThis.crypto?.randomUUID?.() || `voice_${Date.now()}_${Math.random()}`, target, cfg: loadConfig(), released: false, cancelled: false };
         recordingSession = session;
         holdActive = true;
         holdCancelled = false;

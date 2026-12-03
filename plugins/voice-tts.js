@@ -11,6 +11,9 @@
 
     const CFG_KEY = 'uwu_voice_tts_config';
     const audioCache = new Map(); // cacheKey -> blobUrl
+    const MAX_MEMORY_CACHE = 32;
+    const MAX_DISK_CACHE_BYTES = 128 * 1024 * 1024;
+    const MAX_DISK_CACHE_ENTRIES = 200;
     const IDB_NAME = 'uwu_voice_tts_db';
     const IDB_STORE = 'audio_blobs';
     let voiceDbPromise = null;
@@ -45,7 +48,7 @@
             return await new Promise((resolve) => {
                 const tx = db.transaction(IDB_STORE, 'readonly');
                 const req = tx.objectStore(IDB_STORE).get(key);
-                req.onsuccess = () => resolve(req.result || null);
+                req.onsuccess = () => resolve(req.result instanceof Blob ? req.result : req.result?.blob || null);
                 req.onerror = () => resolve(null);
             });
         } catch (e) {
@@ -60,7 +63,27 @@
             if (!db) return;
             await new Promise((resolve) => {
                 const tx = db.transaction(IDB_STORE, 'readwrite');
-                tx.objectStore(IDB_STORE).put(blob, key);
+                const store = tx.objectStore(IDB_STORE);
+                store.put({ blob, at: Date.now(), size: blob.size }, key);
+                // Keep legacy audio readable; prune only regenerable TTS data, never user recordings.
+                const entries = [];
+                const cursor = store.openCursor();
+                cursor.onsuccess = () => {
+                    const row = cursor.result;
+                    if (row) {
+                        entries.push({ key: row.primaryKey, at: row.value?.at || 0,
+                            size: row.value instanceof Blob ? row.value.size : row.value?.size || 0 });
+                        row.continue();
+                        return;
+                    }
+                    entries.sort((a, b) => a.at - b.at);
+                    let bytes = entries.reduce((total, entry) => total + entry.size, 0);
+                    while (entries.length > MAX_DISK_CACHE_ENTRIES || bytes > MAX_DISK_CACHE_BYTES) {
+                        const entry = entries.shift();
+                        store.delete(entry.key);
+                        bytes -= entry.size;
+                    }
+                };
                 tx.oncomplete = () => resolve(true);
                 tx.onerror = () => resolve(false);
             });
@@ -272,6 +295,12 @@
             const url = URL.createObjectURL(audio);
             if (cachedUrl) URL.revokeObjectURL(cachedUrl);
             audioCache.set(cacheKey, url);
+            for (const [key, oldUrl] of audioCache) {
+                if (audioCache.size <= MAX_MEMORY_CACHE) break;
+                if (key === cacheKey || pendingAudio.has(key) || currentAudio?.src === oldUrl) continue;
+                audioCache.delete(key);
+                URL.revokeObjectURL(oldUrl);
+            }
             return url;
         })().finally(() => pendingAudio.delete(cacheKey));
         pendingAudio.set(cacheKey, { promise, forceRegenerate });

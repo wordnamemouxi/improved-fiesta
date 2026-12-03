@@ -378,8 +378,54 @@ async function updateWork(patch) {
  if (!work || tasks.has(roleId)) return;
  await changeWork(work.id, roleId, record => Object.assign(record, patch));
 }
+function renderAnnotationOverview(){
+ const slot=$('reading-status');
+ if(!slot)return;
+ let panel=$('annotation-overview');
+ if(!panel){
+  panel=el('details',null,{id:'mt-annotation-overview'});
+  slot.after(panel);
+ }
+ const wasOpen=panel.open;
+ panel.replaceChildren();
+ panel.hidden=!work;
+ if(!work)return;
+ const notes=work.annotations||[];
+ panel.append(el('summary','批注总览（'+notes.length+'）'));
+ const filter=el('select',null);
+ filter.append(option('all','全部'),option('user','User'),option('char','Char'),option('unanswered','未回复'));
+ const rows=el('div',null);
+ const fill=()=>{
+  rows.replaceChildren();
+  const chosen=notes.filter(n=>filter.value==='all'||filter.value===n.authorType||
+   (filter.value==='unanswered'&&n.authorType==='user'&&!notes.some(r=>r.replyTo===n.id)));
+  if(!chosen.length)rows.append(el('p','暂无批注'));
+  for(const note of chosen){
+   const b=button((note.authorType==='user'?'User':note.authorName||'Char')+' · '+(note.content||'划线')+'｜'+(note.anchor?.quote||''),()=>{
+    const mark=[...document.querySelectorAll('[data-annotations]')].find(m=>m.dataset.annotations.split(' ').includes(note.id));
+    if(!mark){showToast('该批注属于旧正文版本，请切换旧版正文查看');return;}
+    mark.scrollIntoView({block:'center'});mark.click();
+   });
+   b.style.cssText='display:block;width:100%;white-space:normal;text-align:left;margin:5px 0';
+   rows.append(b);
+  }
+ };
+ filter.addEventListener('change',fill);
+ panel.append(filter,rows);fill();
+ for(const failure of work.readingFailures||[]){
+  const reader=char(failure.readerId);
+  if(!reader)continue;
+  panel.append(button('重试 '+displayName(reader)+' 的阅读',()=>{
+   if(reader.activeArchiveId!==failure.archiveId)throw new Error('请切换回原阅读存档后重试');
+   if((work.revision||0)!==failure.revision)throw new Error('正文已修改，请重新发起阅读');
+   return askReader(failure.readerId,failure.mode);
+  }));
+ }
+ panel.open=wasOpen;
+}
 function renderWork() {
  theaterReader.render(work);
+ renderAnnotationOverview();
  if (work && currentPage() === 'reader') $('heading').textContent = work.title;
  const versions = work?.versions || [];
  $('versions').replaceChildren(option('', '旧版正文'), ...versions.map(version =>
@@ -648,6 +694,7 @@ async function commitReaderReaction(record,ownerId,readerId,archiveId,event,reac
    const live=char(readerId),history=readingHistory(live,archiveId,true);
    if(!history)throw new Error('本次阅读所属的聊天存档已删除');
    if(history.some(m=>m.id===event.id))return;
+   current.readingFailures=(current.readingFailures||[]).filter(f=>!(f.readerId===readerId&&f.archiveId===archiveId&&f.revision===(record.revision||0)));
    current.annotations||=[];
    current.annotations.push(...reaction.notes);
    current.reactions||=[];
@@ -698,6 +745,7 @@ async function askReader(readerId,mode=$('reading-mode')?.value||'full') {
  $('reading-status').textContent = displayName(reader) + '正在阅读…';
  const controller = new AbortController();
  const timeout = setTimeout(() => controller.abort(), 180000);
+ let requestStarted=false;
  try {
   const paragraphs = theaterReader.textBlocks(record.body, record.format);
   if (!paragraphs.length) throw new Error('这篇作品没有可阅读的正文');
@@ -723,6 +771,7 @@ async function askReader(readerId,mode=$('reading-mode')?.value||'full') {
   const api = resolveApi(reader, settings);
   const readSettings = { ...settings, maxTokens: Math.min(settings.maxTokens, 4096) };
   let reaction, fallback, lastError;
+  requestStarted=true;
   for (let attempt = 0; attempt < 2; attempt++) {
    if (controller.signal.aborted) throw new DOMException('Stopped','AbortError');
    let result = '';
@@ -749,11 +798,21 @@ async function askReader(readerId,mode=$('reading-mode')?.value||'full') {
   if(mode==='new'){reaction.notes=reaction.notes.filter(n=>n.replyTo);reaction.overall='';}
   const event=buildReadingEvent(record,paragraphs,reaction,reader,archiveId,eventId,userNotes,mode);
   await commitReaderReaction(record,ownerId,readerId,archiveId,event,reaction);
+ } catch(error) {
+  if(requestStarted&&!readingHistory(char(readerId),archiveId)?.some(m=>m.id===eventId)){
+   try{await changeWork(record.id,ownerId,current=>{
+    if((current.revision||0)!==revision)return;
+    current.readingFailures=(current.readingFailures||[]).filter(f=>!(f.readerId===readerId&&f.archiveId===archiveId&&f.revision===revision));
+    current.readingFailures.push({readerId,archiveId,revision,mode,at:Date.now()});
+   });}catch(e){console.warn('[Theater] 保存重试任务失败',e);}
+  }
+  throw error;
  } finally {
   clearTimeout(timeout);
   readingTasks.delete(key);
   if (work?.id === record.id) {
    $('reading-status').textContent = '';
+   renderAnnotationOverview();
    updateButtons();
   }
  }

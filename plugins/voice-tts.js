@@ -11,6 +11,9 @@
 
     const CFG_KEY = 'uwu_voice_tts_config';
     const audioCache = new Map(); // cacheKey -> blobUrl
+    const MAX_MEMORY_CACHE = 32;
+    const MAX_DISK_CACHE_BYTES = 128 * 1024 * 1024;
+    const MAX_DISK_CACHE_ENTRIES = 200;
     const IDB_NAME = 'uwu_voice_tts_db';
     const IDB_STORE = 'audio_blobs';
     let voiceDbPromise = null;
@@ -45,7 +48,7 @@
             return await new Promise((resolve) => {
                 const tx = db.transaction(IDB_STORE, 'readonly');
                 const req = tx.objectStore(IDB_STORE).get(key);
-                req.onsuccess = () => resolve(req.result || null);
+                req.onsuccess = () => resolve(req.result instanceof Blob ? req.result : req.result?.blob || null);
                 req.onerror = () => resolve(null);
             });
         } catch (e) {
@@ -60,16 +63,45 @@
             if (!db) return;
             await new Promise((resolve) => {
                 const tx = db.transaction(IDB_STORE, 'readwrite');
-                tx.objectStore(IDB_STORE).put(blob, key);
+                const store = tx.objectStore(IDB_STORE);
+                store.put({ blob, at: Date.now(), size: blob.size }, key);
+                // Keep legacy audio readable; prune only regenerable TTS data, never user recordings.
+                const entries = [];
+                const cursor = store.openCursor();
+                cursor.onsuccess = () => {
+                    const row = cursor.result;
+                    if (row) {
+                        entries.push({ key: row.primaryKey, at: row.value?.at || 0,
+                            size: row.value instanceof Blob ? row.value.size : row.value?.size || 0 });
+                        row.continue();
+                        return;
+                    }
+                    entries.sort((a, b) => a.at - b.at);
+                    let bytes = entries.reduce((total, entry) => total + entry.size, 0);
+                    while (entries.length > MAX_DISK_CACHE_ENTRIES || bytes > MAX_DISK_CACHE_BYTES) {
+                        const entry = entries.shift();
+                        store.delete(entry.key);
+                        bytes -= entry.size;
+                    }
+                };
                 tx.oncomplete = () => resolve(true);
                 tx.onerror = () => resolve(false);
             });
         } catch (e) {}
     }
 
-    function getVoiceCacheKey(chatId, msgId, text) {
-        if (msgId) return `msg::${chatId || ''}::${msgId}`;
-        return `txt::${chatId || ''}::${(text || '').trim()}`;
+    async function getVoiceCacheKey(chat, msgId, options, kind = 'msg') {
+        // Never store plaintext API credentials in cache keys.
+        const { apiKey, ...settings } = options;
+        const data = JSON.stringify([kind, chat?.id, chat?.activeArchiveId, msgId, settings]);
+        if (!globalThis.crypto?.subtle) return 'uncached::' + Date.now() + '::' + Math.random();
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([data, apiKey || ''])));
+        return 'v2::' + Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('');
+    }
+    function isLiveCall(session, chat) {
+        const state = window.VideoCallModule?.state;
+        return !!session && state?.callSession === session && session.chat === chat
+            && session.status === 'connected' && session.archiveId === chat.activeArchiveId;
     }
     let currentAudio = null;
     let currentBubbleEl = null;
@@ -263,6 +295,12 @@
             const url = URL.createObjectURL(audio);
             if (cachedUrl) URL.revokeObjectURL(cachedUrl);
             audioCache.set(cacheKey, url);
+            for (const [key, oldUrl] of audioCache) {
+                if (audioCache.size <= MAX_MEMORY_CACHE) break;
+                if (key === cacheKey || pendingAudio.has(key) || currentAudio?.src === oldUrl) continue;
+                audioCache.delete(key);
+                URL.revokeObjectURL(oldUrl);
+            }
             return url;
         })().finally(() => pendingAudio.delete(cacheKey));
         pendingAudio.set(cacheKey, { promise, forceRegenerate });
@@ -277,12 +315,11 @@
         stopCurrentAudio();
         const version = playbackVersion;
         const voice = chat?.voiceTts || {};
-        const cacheKey = getVoiceCacheKey(chat?.id, msgId, text);
 
         try {
             currentBubbleEl = bubbleEl;
             bubbleEl.classList.add('uwu-voice-loading');
-            const blobUrl = await getBubbleAudioUrl(cacheKey, {
+            const options = {
                 provider: voice.provider || cfg.provider || 'siliconflow',
                 apiKey: (cfg.apiKey || '').trim(),
                 groupId: (cfg.groupId || '').trim(),
@@ -294,9 +331,12 @@
                 pitch: voice.pitch ?? 0,
                 emotion: (voice.emotion || '').trim(),
                 stylePrefix: (voice.stylePrefix || '').trim()
-            }, forceRegenerate);
-
+            };
+            const cacheKey = await getVoiceCacheKey(chat, msgId, options);
             if (version !== playbackVersion) return;
+            const blobUrl = await getBubbleAudioUrl(cacheKey, options, forceRegenerate);
+
+            if (version !== playbackVersion || !bubbleEl.isConnected) return;
             bubbleEl.classList.remove('uwu-voice-loading');
             bubbleEl.classList.add('uwu-voice-playing');
             const audio = new Audio(blobUrl);
@@ -733,8 +773,8 @@
         return txt || raw.replace(/<[^>]+>/g, '').trim();
     }
 
-    async function autoPlayCallVoice(text, chat) {
-        if (!chat?.voiceTts?.enabled || !text) return;
+    async function autoPlayCallVoice(text, chat, session = window.VideoCallModule?.state?.callSession) {
+        if (!chat?.voiceTts?.enabled || !text || !isLiveCall(session, chat)) return;
         const cfg = loadConfig();
         const provider = chat?.voiceTts?.provider || cfg.provider || 'fish';
         const voiceId = (chat?.voiceTts?.voiceId || '').trim();
@@ -746,11 +786,9 @@
         if (!cleanSpoken) return;
 
         stopCurrentAudio();
+        const version = playbackVersion;
         try {
-            const cacheKey = `call::${provider}::${voiceId}::${cleanSpoken}`;
-            let blobUrl = audioCache.get(cacheKey);
-            if (!blobUrl) {
-                const callBlob = await synthesizeSpeech({
+            const options = {
                     provider,
                     apiKey: (cfg.apiKey || '').trim(),
                     groupId: (cfg.groupId || '').trim(),
@@ -762,10 +800,11 @@
                     pitch,
                     emotion,
                     stylePrefix
-                });
-                blobUrl = callBlob instanceof Blob ? URL.createObjectURL(callBlob) : callBlob;
-                audioCache.set(cacheKey, blobUrl);
-            }
+            };
+            const cacheKey = await getVoiceCacheKey(chat, null, options, 'call');
+            if (!isLiveCall(session, chat) || version !== playbackVersion) return;
+            const blobUrl = await getBubbleAudioUrl(cacheKey, options, false);
+            if (!isLiveCall(session, chat) || version !== playbackVersion) return;
             const audio = new Audio(blobUrl);
             currentAudio = audio;
             audio.onended = () => { if (currentAudio === audio) stopCurrentAudio(); };
@@ -780,9 +819,10 @@
         if (typeof window.getCallReply !== 'function' || window.getCallReply.__voiceCallWrapped) return;
         const origGetCallReply = window.getCallReply;
         const wrapped = async function (chat, callType, callContext, onStreamUpdate) {
+            const session = window.VideoCallModule?.state?.callSession;
             const result = await origGetCallReply.apply(this, arguments);
-            if (typeof result === 'string' && result.trim() && chat?.voiceTts?.enabled) {
-                autoPlayCallVoice(result, chat).catch(() => {});
+            if (typeof result === 'string' && result.trim() && chat?.voiceTts?.enabled && isLiveCall(session, chat)) {
+                autoPlayCallVoice(result, chat, session).catch(() => {});
             }
             return result;
         };

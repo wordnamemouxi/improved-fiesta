@@ -73,12 +73,27 @@
     }
 
     const androidAlarms = new Map();
+    function nextAutoTask(chat) {
+        const ar=chat?.autoReply;
+        if(!ar||(!ar.enabled&&!ar.smartEnabled))return null;
+        const last=chat.history?.findLast(m=>!m.theaterReading)?.timestamp||0;
+        if(!last)return null;
+        const validSmart=ar.smartEnabled&&ar.nextPingAt>0
+            &&!(ar.nextPingSetAt&&getLastUserTimestamp(chat)>ar.nextPingSetAt+1000);
+        const mode=validSmart?'smart':'fixed';
+        if(mode==='fixed'&&!ar.enabled)return null;
+        const base=mode==='smart'?Number(ar.nextPingAt):Math.max(last,Number(ar.lastTriggerTime)||0)+Math.max(1,Number(ar.interval)||60)*60000;
+        const basis=JSON.stringify([chat.activeArchiveId,mode,base]);
+        const state=ar.runState?.basis===basis?ar.runState:null;
+        if(state?.terminal)return null;
+        return {mode,base,basis,at:Math.max(base,state?.retryAt||0)};
+    }
 
     function syncAndroidAlarm(chat) {
         const bridge = window.MouxiAndroid;
         if (!bridge?.scheduleCharacterAlarm || !chat?.id) return;
-        const due = chat.autoReply?.smartEnabled ? Number(chat.autoReply.nextPingAt) : 0;
-        if (!(due > 0) || callContinuity.busy(chat, 'private')) {
+        const due = nextAutoTask(chat)?.at || 0;
+        if (!(due > 0)) {
             bridge.cancelCharacterAlarm(String(chat.id));
             androidAlarms.delete(chat.id);
             return;
@@ -261,6 +276,7 @@
                     chat.autoReply.nextPingAt = now + Math.max(MIN_MINUTES, Math.min(MAX_MINUTES, minutes)) * 60000;
                     chat.autoReply.nextPingReason = (pingMatch[2] || '').trim().slice(0, 60);
                     chat.autoReply.nextPingSetAt = Math.max(now, lastUserTime);
+                    delete chat.autoReply.runState;
                     await saveChatQuick(chat);
                     syncAndroidAlarm(chat);
                 } else if (chat.autoReply.nextPingAt) {
@@ -288,124 +304,92 @@
                     clearSmartSchedule(chat);
                 }
             }
-            return origSend.apply(this, arguments);
+            const result=await origSend.apply(this, arguments);
+            if(typeof currentChatType!=='undefined'&&currentChatType==='private'){
+                const chat=window.db?.characters?.find(c=>c.id===currentChatId);
+                if(chat)syncAndroidAlarm(chat);
+            }
+            return result;
         };
         wrapped.__smartWrapped = true;
         window.sendMessage = wrapped;
     }
 
-    // 4. 融合原版 checkAutoReply：支持多角色真正并发（不再因为别的角色在生成而阻塞）+ 失败自动回滚重试
+    // Shared due calculation for browser checks and Android alarm workers.
     let hookedCheckAuto = false;
     function hookCheckAutoReply() {
         if (hookedCheckAuto || typeof window.checkAutoReply !== 'function') return;
         hookedCheckAuto = true;
         const wrapped = async function (onlyChatId) {
-            if (!window.db?.characters) return;
-            const now = Date.now();
-
-            for (const char of window.db.characters) {
-                if (onlyChatId && String(char.id) !== onlyChatId) continue;
-                const ar = char.autoReply;
-                if (!ar || (!ar.enabled && !ar.smartEnabled)) continue;
-                if (!Array.isArray(char.history) || char.history.length === 0) continue;
-                if (inFlightPingIds.has(char.id) || callContinuity.busy(char, 'private')) continue;
-
-                const lastMsgTime = char.history.findLast(m => !m.theaterReading)?.timestamp || 0;
-                const lastUserTime = getLastUserTimestamp(char);
-
-                // 仅当这个角色自己在预约之后收到了用户发给他的新消息，才作废他自己的旧预约
-                if (ar.nextPingAt && ar.nextPingSetAt && lastUserTime > ar.nextPingSetAt + 1000) {
+            for (const char of window.db?.characters || []) {
+                if (onlyChatId && String(char.id)!==String(onlyChatId)) continue;
+                const ar=char.autoReply;
+                if(!ar)continue;
+                if(ar.nextPingAt&&ar.nextPingSetAt&&getLastUserTimestamp(char)>ar.nextPingSetAt+1000){
                     clearSmartSchedule(char);
-                    saveChatQuick(char).catch(() => {});
+                    await saveChatQuick(char);
                 }
-
-                // 路径 A：智慧动态排程生效中
-                if (ar.smartEnabled && ar.nextPingAt > 0) {
-                    if (now < ar.nextPingAt) continue;
-
-                    const prevPingAt = ar.nextPingAt;
-                    const prevReason = ar.nextPingReason || '';
-                    const prevSetAt = ar.nextPingSetAt || 0;
-                    const beforeAssistantCount = countAssistantMessages(char);
-                    let freshness;
-
+                const task=nextAutoTask(char);
+                if(!task||Date.now()<task.at){syncAndroidAlarm(char);continue;}
+                if(inFlightPingIds.has(char.id))continue;
+                const job=async()=>{
                     inFlightPingIds.add(char.id);
-                    const job = (async () => {
-                        try {
-                            freshness = await callContinuity.guard(char, 'private');
-                            if (!freshness) return;
-                            ar.lastTriggerTime = now;
-
-                            if (prevReason) pendingReasonMap.set(char.id, prevReason);
-                            console.log(`[SmartAutoReply] Dynamic ping triggered for ${char.remarkName || char.realName}: ${prevReason || 'natural check-in'}`);
-                            if (typeof window.getAiReply === 'function') {
-                                await window.getAiReply(char.id, 'private', true);
-                            }
-                            if (!await freshness()) return;
-                            const afterAssistantCount = countAssistantMessages(char);
-                            if (afterAssistantCount <= beforeAssistantCount) {
-                                ar.nextPingAt = Date.now() + 2 * 60 * 1000;
-                                ar.nextPingReason = prevReason;
-                                ar.nextPingSetAt = prevSetAt;
-                                console.warn(`[SmartAutoReply] Ping produced no reply for ${char.remarkName || char.realName}, rescheduled in 2m`);
-                                await saveChatQuick(char).catch(() => {});
-                            }
-                        } catch (err) {
-                            if (!freshness || !await freshness()) return;
-                            ar.nextPingAt = Math.max(prevPingAt, Date.now() + 2 * 60 * 1000);
-                            ar.nextPingReason = prevReason;
-                            ar.nextPingSetAt = prevSetAt;
-                            console.warn(`[SmartAutoReply] Ping failed for ${char.remarkName || char.realName}, request failed:`, err);
-                            await saveChatQuick(char).catch(() => {});
-                        } finally {
-                            pendingReasonMap.delete(char.id);
-                            inFlightPingIds.delete(char.id);
-                            if (freshness && await freshness()) syncAndroidAlarm(char);
+                    const before=countAssistantMessages(char);
+                    const previous=ar.runState?.basis===task.basis?ar.runState:{attempts:0};
+                    let freshness;
+                    try {
+                        freshness=await callContinuity.guard(char,'private');
+                        if(!freshness){
+                            ar.runState={...previous,basis:task.basis,status:'通话占用，稍后再试',retryAt:Date.now()+60000,at:Date.now()};
+                            await saveChatQuick(char);return;
                         }
-                    })();
-                    if (onlyChatId) await job;
-                    continue;
-                }
-
-                // 路径 B：固定间隔基础兜底
-                if (ar.enabled && !onlyChatId) {
-                    const intervalMs = (ar.interval || 60) * 60 * 1000;
-                    const lastTriggerTime = ar.lastTriggerTime || 0;
-                    if (now - lastTriggerTime < intervalMs) continue;
-                    if (lastMsgTime > 0 && now - lastMsgTime > intervalMs) {
-                        inFlightPingIds.add(char.id);
-                        (async () => {
-                            try {
-                                console.log(`[SmartAutoReply] Fallback fixed-interval auto-reply triggered for ${char.remarkName || char.realName}`);
-                                ar.lastTriggerTime = now;
-                                await saveChatQuick(char).catch(() => {});
-                                if (typeof window.getAiReply === 'function') {
-                                    await window.getAiReply(char.id, 'private', true);
-                                }
-                            } finally {
-                                inFlightPingIds.delete(char.id);
-                            }
-                        })();
+                        const attempt=(previous.attempts||0)+1;
+                        ar.runState={basis:task.basis,status:'正在生成',attempts:attempt,at:Date.now(),retryAt:Date.now()+180000};
+                        await saveChatQuick(char);
+                        if(task.mode==='smart'&&ar.nextPingReason)pendingReasonMap.set(char.id,ar.nextPingReason);
+                        const result=await window.getAiReply?.(char.id,'private',true);
+                        if(!await freshness()||char.autoReply!==ar)return;
+                        if(countAssistantMessages(char)>before){
+                            ar.lastTriggerTime=Date.now();
+                            ar.runState={basis:task.basis,status:'生成成功',attempts:attempt,at:Date.now()};
+                            if(task.mode==='smart'&&Number(ar.nextPingAt)===task.base)clearSmartSchedule(char);
+                        }else{
+                            const error=result?.apiError||{category:'empty',message:'未生成有效消息',retryable:true};
+                            const terminal=!error.retryable||attempt>=3;
+                            ar.runState={basis:task.basis,status:error.message,category:error.category,attempts:attempt,at:Date.now(),
+                                terminal,retryAt:terminal?0:Date.now()+Math.min(5,attempt*2)*60000};
+                        }
+                        await saveChatQuick(char);
+                    }catch(error){
+                        if(char.autoReply!==ar||freshness&&!await freshness())return;
+                        const info=window.classifyApiError?.(error)||{message:'后台执行异常',retryable:false};
+                        const attempts=ar.runState?.basis===task.basis?ar.runState.attempts||1:1;
+                        const terminal=!info.retryable||attempts>=3;
+                        ar.runState={basis:task.basis,status:info.message,attempts,at:Date.now(),terminal,retryAt:terminal?0:Date.now()+120000};
+                        await saveChatQuick(char).catch(console.warn);
+                    }finally{
+                        pendingReasonMap.delete(char.id);
+                        inFlightPingIds.delete(char.id);
+                        androidAlarms.delete(char.id);
+                        syncAndroidAlarm(char);
+                        if(getActiveCharId()===char.id)syncUiFromChar();
                     }
-                }
+                };
+                if(onlyChatId)await job();else job().catch(console.warn);
             }
         };
-        wrapped.__smartWrapped = true;
-        window.checkAutoReply = wrapped;
+        wrapped.__smartWrapped=true;
+        window.checkAutoReply=wrapped;
     }
 
     window.runMouxiScheduledReply = async (chatId, token) => {
         try {
-            const chat = window.db?.characters?.find(item => String(item.id) === chatId);
-            if (chat?.autoReply?.smartEnabled && String(chat.autoReply.nextPingAt) === token
-                && !inFlightPingIds.has(chat.id) && Number(token) <= Date.now()) {
-                if (!(await callContinuity.snapshot(chat, 'private'))?.active) await window.checkAutoReply(chatId);
-            }
-        } catch (error) {
-            console.warn('[SmartAutoReply] Android schedule failed:', error);
-        } finally {
-            window.MouxiAndroid?.finishBackgroundTest(token, 'scheduled');
-        }
+            const chat=window.db?.characters?.find(item=>String(item.id)===chatId);
+            const task=nextAutoTask(chat);
+            if(task&&String(task.at)===token&&task.at<=Date.now())await window.checkAutoReply(chatId);
+            else if(chat){androidAlarms.delete(chat.id);syncAndroidAlarm(chat);}
+        }catch(error){console.warn('[SmartAutoReply] Android schedule failed:',error);}
+        finally{window.MouxiAndroid?.finishBackgroundTest(token,'scheduled');}
     };
 
     let hookedInjectSettings = false;
@@ -468,9 +452,15 @@
             };
             statusLine.append(span, cancelBtn);
         } else {
-            const nextTxt = swInput.checked ? '已开启 · 暂无预约' : '关闭 · 仅用原版固定间隔';
+            const task=nextAutoTask(ch);
+            const nextTxt = task ? '固定间隔／待执行：'+new Date(task.at).toLocaleString() : swInput.checked ? '已开启 · 暂无预约' : '关闭 · 暂无固定预约';
             if (statusLine.textContent !== nextTxt) statusLine.textContent = nextTxt;
         }
+        const state=ch.autoReply?.runState;
+        let diagnostic=document.getElementById('uwu-auto-reply-diagnostic');
+        if(!diagnostic){diagnostic=document.createElement('div');diagnostic.id='uwu-auto-reply-diagnostic';diagnostic.style.cssText='font-size:11px;white-space:pre-wrap;color:#888;margin-top:6px';statusLine.after(diagnostic);}
+        const task=nextAutoTask(ch);
+        diagnostic.textContent=[task?'下次执行：'+new Date(task.at).toLocaleString():'暂无待执行任务',window.MouxiAndroid?.scheduleCharacterAlarm?(task&&androidAlarms.get(ch.id)===task.at?'安卓预约：已设置':'安卓预约：未设置'):'网页定时检查',state?'上次执行：'+new Date(state.at).toLocaleString()+' · '+state.status+'（尝试 '+(state.attempts||0)+' 次）':'',state?.terminal?'已停止自动重试；发送新消息或修改预约后重新计算':''].filter(Boolean).join('\n');
     }
 
     function injectSmartSettingsUI() {
@@ -535,8 +525,10 @@
             if (!ch) return;
             ch.autoReply ||= { enabled: false, interval: 60, lastTriggerTime: 0 };
             ch.autoReply.smartEnabled = swInput.checked;
+            delete ch.autoReply.runState;
             if (!swInput.checked) clearSmartSchedule(ch);
             await saveChatQuick(ch).catch(() => {});
+            syncAndroidAlarm(ch);
             syncUiFromChar();
         });
 

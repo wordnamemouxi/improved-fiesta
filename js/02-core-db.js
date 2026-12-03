@@ -203,32 +203,32 @@ function triggerHapticFeedback(type = 'light') {
 }
 
 // 错误处理翻译
-function getFriendlyErrorMessage(error) {
-    if (error.name === 'AbortError') return '请求超时了，请检查您的网络或稍后再试。';
-    if (error instanceof SyntaxError) return '服务器返回的数据格式不对，建议您重试一次。';
-    
-    if (error.response) {
-        const status = error.response.status;
-        switch (status) {
-            case 400: return '请求参数有误 (400)，通常是模型版本不对或发送内容过长。';
-            case 401: return 'API密钥无效 (401)，请检查API设置中的Key是否正确。';
-            case 403: return '访问被拒绝 (403)，可能是密钥权限不足或账号被封禁。';
-            case 404: return 'API地址错误 (404)，找不到请求的接口，请检查Base URL。';
-            case 429: return '请求太频繁啦 (429)，触发了速率限制，请稍等一会再试。';
-            case 500: return '服务器内部错误 (500)，服务商那边出问题了。';
-            case 502: return '网关错误 (502)，服务商网络异常。';
-            case 503: return '服务暂时不可用 (503)，服务器可能正在维护或过载。';
-            case 504: return '网关超时 (504)，服务器响应太慢了，请检查网络。';
-            default: return `服务器返回了一个错误 (状态码: ${status})，请稍后再试。`;
-        }
-    }
-
-    if (error instanceof TypeError && error.message.includes('Failed to fetch')) {
-        return '无法连接到服务器，请检查您的网络连接或API地址是否正确。';
-    }
-
-    return `发生了一个未知错误：${error.message}`;
+function classifyApiError(error) {
+    const message = String(error?.message || error || '');
+    const parsed = message.match(/(?:HTTP(?:\s+status)?|API Error:|状态码[:：]?)\s*(\d{3})\b/i);
+    const status = Number(error?.response?.status || error?.status || parsed?.[1] || 0);
+    const labels = {
+        400:['bad_request','请求参数或内容不符合接口要求（400）。',false],
+        401:['authentication','API 密钥或身份验证失败（401），请检查密钥。',false],
+        403:['permission','当前账号或接口没有访问权限（403）。',false],
+        404:['not_found','接口地址或模型不存在（404），请检查 URL 和模型。',false],
+        429:['rate_limit','请求频率或额度受到限制（429）。',true],
+        500:['server','服务端内部异常（500）。',true],
+        502:['gateway','网关或上游服务异常（502）。',true],
+        503:['unavailable','上游服务暂时不可用（503），可能过载或维护。',true],
+        504:['timeout','服务端响应超时（504）。',true]
+    };
+    const row = labels[status];
+    if (row) return {status,category:row[0],message:row[1],retryable:row[2]};
+    if (status) return {status,category:'http',message:`服务端返回 HTTP ${status}。`,retryable:status>=500};
+    if (error?.name==='AbortError'||/timeout|超时/i.test(message)) return {status:0,category:'timeout',message:'请求超时或被取消。',retryable:true};
+    if (error?.name==='SyntaxError'||/非JSON|格式|invalid json|parse error/i.test(message)) return {status:0,category:'format',message:'返回内容格式异常，请检查接口及模型。',retryable:false};
+    if (/空响应|未返回|empty response|no content/i.test(message)) return {status:0,category:'empty',message:'模型未返回有效内容。',retryable:true};
+    if (/failed to fetch|network|网络|load failed/i.test(message)) return {status:0,category:'network',message:'无法连接服务器，请检查网络和接口地址。',retryable:true};
+    return {status:0,category:'unknown',message:'请求失败，请查看详细错误日志。',retryable:false};
 }
+window.classifyApiError = classifyApiError;
+function getFriendlyErrorMessage(error) { return classifyApiError(error).message; }
 
 // 显示错误弹窗
 function showErrorModal(friendlyMessage, fullError) {

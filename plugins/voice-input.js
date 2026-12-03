@@ -24,6 +24,7 @@
     let usingTouch = false;
     let playingRecording = null;
     let playbackRequest = 0;
+    const activeTranscriptions = new Set();
 
     function loadConfig() {
         try {
@@ -279,7 +280,11 @@
     function getVoiceTarget() {
         if (typeof currentChatId === 'undefined' || !currentChatId
             || typeof currentChatType === 'undefined' || !['private', 'group'].includes(currentChatType)) return null;
-        return { id: currentChatId, type: currentChatType };
+        const target = { id: currentChatId, type: currentChatType };
+        const chat = findVoiceChat(target);
+        if (!chat) return null;
+        if (typeof ensureChatArchives === 'function') ensureChatArchives(chat);
+        return { ...target, archiveId: chat.activeArchiveId };
     }
 
     function findVoiceChat(target) {
@@ -287,8 +292,15 @@
         return chats?.find(chat => chat.id === target.id);
     }
 
+    function voiceArchive(chat, target) {
+        if (!chat || !target.archiveId) return null;
+        return chat.activeArchiveId === target.archiveId
+            ? chat : chat.archives?.find(archive => archive.id === target.archiveId)?.data;
+    }
+
     function isVoiceTargetOpen(target) {
-        return getVoiceTarget()?.id === target.id && currentChatType === target.type
+        const opened = getVoiceTarget();
+        return opened?.id === target.id && opened?.archiveId === target.archiveId && currentChatType === target.type
             && document.getElementById('chat-room-screen')?.classList.contains('active');
     }
 
@@ -301,29 +313,31 @@
         return true;
     }
 
-    async function fillOrSendText(text, audio, target = getVoiceTarget(), cfg = loadConfig(), prosody = null) {
+    async function fillOrSendText(text, audio, target = getVoiceTarget(), cfg = loadConfig(), prosody = null, recordingId = null) {
         const clean = (text || '').trim();
         if (!clean || !target) return;
         const chat = findVoiceChat(target);
-        if (!chat) return;
+        if (!voiceArchive(chat, target)) throw new Error('原录音存档不存在，无法写入');
 
         if (cfg.sendAsText) {
-            if (isVoiceTargetOpen(target) && fillVoiceDraft(clean, true)) return;
-            chat.voiceInputDraft = [chat.voiceInputDraft, clean].filter(Boolean).join('\n');
+            if (isVoiceTargetOpen(target) && fillVoiceDraft(clean, true)) return true;
+            const archive = voiceArchive(chat, target);
+            archive.voiceInputDraft = [archive.voiceInputDraft, clean].filter(Boolean).join('\n');
             await window.saveSingleChatFast(chat, target.type);
             window.showToast?.('转写已保存到原会话的草稿');
-            return;
+            return true;
         }
 
         const myName = target.type === 'group' ? (chat.me?.nickname || '我') : (chat.myName || '我');
         const content = `[${myName}的语音：${clean}]`;
-        const id = `msg_uvoice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const id = recordingId || `msg_uvoice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        if (voiceArchive(chat,target)?.history?.some(item=>item.id===id)) return true;
         const message = { id, role: 'user', content, parts: [{ type: 'text', text: content }], timestamp: Date.now() };
         if (prosody) message.voiceProsody = prosody;
         if (target.type === 'group') message.senderId = 'user_me';
         if (audio?.size) {
             try {
-                await voiceRecordings().put({ id, audio });
+                if (!recordingId) await voiceRecordings().put({ id, audio });
                 message.hasVoiceRecording = true;
             } catch (error) {
                 console.warn('[VoiceInput] Recording save failed:', error);
@@ -331,17 +345,18 @@
             }
         }
 
-        if (findVoiceChat(target) !== chat) {
-            if (message.hasVoiceRecording) await voiceRecordings().delete(id);
-            return;
+        const archive = findVoiceChat(target) === chat && voiceArchive(chat, target);
+        if (!archive) {
+            throw new Error('原录音存档已不存在，录音未写入其他会话');
         }
-        chat.history ||= [];
-        chat.history.push(message);
+        archive.history ||= [];
+        archive.history.push(message);
         try {
             await window.saveSingleChatFast(chat, target.type);
         } catch (error) {
-            chat.history = chat.history.filter(item => item.id !== id);
-            if (message.hasVoiceRecording) {
+            const original = voiceArchive(chat, target);
+            if (original) original.history = original.history.filter(item => item.id !== id);
+            if (message.hasVoiceRecording && !recordingId) {
                 await voiceRecordings().delete(id).catch(cleanupError => console.warn('[VoiceInput] Recording cleanup failed:', cleanupError));
             }
             throw error;
@@ -350,6 +365,7 @@
             window.addMessageBubble?.(message, target.id, target.type);
         }
         window.renderChatList?.();
+        return true;
     }
 
     function restoreVoiceDraft() {
@@ -363,7 +379,11 @@
     }
 
     function stopAudioCapture(session) {
-        if (session.recorder?.state === 'recording') session.recorder.stop();
+        if (session.finishNativeRecording) {
+            session.finishNativeRecording();
+        } else if (session.recorder?.state === 'recording') {
+            session.recorder.stop();
+        }
     }
 
     async function captureVoiceAudio(session) {
@@ -467,45 +487,146 @@
         }
     }
 
-    async function startWhisperRecording(session) {
-        const cfg = session.cfg;
-        const apiKey = (cfg.apiKey || window.db?.apiSettings?.key || '').trim();
-        const mainUrl = (window.db?.apiSettings?.url || '').replace(/\/$/, '');
-        const endpoint = (cfg.endpoint || '').trim()
-            || (mainUrl ? `${mainUrl}/v1/audio/transcriptions` : 'https://api.openai.com/v1/audio/transcriptions');
-        if (!apiKey && !(cfg.endpoint || '').trim()) {
-            finishVoiceSession(session);
-            window.showToast?.('请先在 API 设置中填写 Whisper 语音识别 Key 或接口');
-            return;
+    function captureAndroidVoiceAudio(session, bridge) {
+        const status = bridge.startVoiceRecording();
+        if (status === 'permission') {
+            window.showToast?.('请允许某昔专线使用麦克风，然后重新长按录音');
+            return null;
         }
+        if (status !== 'recording') {
+            throw new Error(status === 'busy' ? '麦克风正在录音' : '安卓录音启动失败，请确认麦克风可用后重试');
+        }
+        return new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => {
+                endHoldRecording(true);
+                window.showToast?.('单条语音最长录制 2 分钟');
+            }, 120000);
+            session.finishNativeRecording = () => {
+                session.finishNativeRecording = null;
+                clearTimeout(timeout);
+                try {
+                    const encoded = bridge.finishVoiceRecording(!session.cancelled);
+                    if (session.cancelled) {
+                        resolve(null);
+                        return;
+                    }
+                    if (!encoded) throw new Error('未收到录音，请重新长按说话');
+                    const audio = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
+                    resolve(new Blob([audio], { type: 'audio/mp4' }));
+                } catch (error) {
+                    reject(error);
+                }
+            };
+        });
+    }
 
+    async function processWhisperTask(task, cfg = loadConfig()) {
+        if (activeTranscriptions.has(task.id)) return;
+        activeTranscriptions.add(task.id);
+        const update = async (status, error = '') => {
+            await voiceRecordings().update(task.id, {status,error});
+            refreshVoiceTasks().catch(console.warn);
+        };
         try {
-            const audio = await captureVoiceAudio(session);
-            if (!audio || session.cancelled) return;
+            if (!voiceArchive(findVoiceChat(task.target),task.target)) throw new Error('原聊天存档已删除，仍可导出录音');
+            const apiKey = (cfg.apiKey || window.db?.apiSettings?.key || '').trim();
+            const mainUrl = (window.db?.apiSettings?.url || '').replace(/\/$/, '');
+            const endpoint = (cfg.endpoint || '').trim()
+                || (mainUrl ? `${mainUrl}/v1/audio/transcriptions` : 'https://api.openai.com/v1/audio/transcriptions');
+            if (!apiKey && !(cfg.endpoint || '').trim()) throw new Error('请配置 Whisper API Key 或接口');
+            await update('uploading');
+            window.showToast?.('录音已保存，正在上传并等待识别…');
+            const audio = task.audio;
             const ext = audio.type.includes('mp4') ? 'm4a' : 'webm';
             const form = new FormData();
             form.append('file', audio, `voice.${ext}`);
             form.append('model', (cfg.model || 'whisper-1').trim());
             if (cfg.lang && cfg.lang !== 'auto') form.append('language', cfg.lang.split('-')[0]);
-            const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
-            const transcription = fetch(endpoint, { method: 'POST', headers, body: form });
-            const prosody = cfg.analyzeProsody && !cfg.sendAsText
-                ? window.MouxiVoiceProsody?.fromRecording(audio) : null;
-            const response = await transcription;
+            const headers = apiKey ? {Authorization:`Bearer ${apiKey}`} : {};
+            const response = await fetch(endpoint,{method:'POST',headers,body:form});
             if (!response.ok) throw new Error(`转文字失败 (HTTP ${response.status})`);
+            await update('processing');
             const data = await response.json();
-            const text = (data?.text || '').trim();
-            if (text) {
-                const cues = await prosody;
-                if (!session.cancelled) await fillOrSendText(text, audio, session.target, cfg, cues);
-            } else {
-                window.showToast?.('未识别出语音内容');
-            }
+            const transcript = (data?.text || '').trim();
+            if (!transcript) throw new Error('未识别出语音内容');
+            const effective = {...cfg,sendAsText:task.sendAsText,analyzeProsody:task.analyzeProsody};
+            const cues = effective.analyzeProsody && !effective.sendAsText
+                ? await window.MouxiVoiceProsody?.fromRecording(audio) : null;
+            if (!await fillOrSendText(transcript,audio,task.target,effective,cues,task.id)) throw new Error('转写结果未写入');
+            if (effective.sendAsText) await voiceRecordings().delete(task.id);
+            else await voiceRecordings().put({id:task.id,audio});
+            window.showToast?.('语音转写完成');
         } catch (error) {
-            if (!session.cancelled) {
-                console.error('[VoiceInput Whisper]', error);
-                window.showToast?.(error.message || '语音转文字失败');
-            }
+            const message = error?.message || '语音转写失败';
+            await update('failed',message);
+            window.showToast?.(message+'；录音已保存，可在转写任务中重试');
+        } finally {
+            activeTranscriptions.delete(task.id);
+            refreshVoiceTasks().catch(console.warn);
+        }
+    }
+
+    async function refreshVoiceTasks() {
+        const button = document.getElementById('uwu-voice-tasks-btn');
+        const dialog = document.getElementById('uwu-voice-tasks-dialog');
+        if (button) button.textContent = activeTranscriptions.size ? '转写中' : '转写';
+        if (!dialog?.open) return;
+        const list = dialog.querySelector('[data-voice-task-list]');
+        const rows = await voiceRecordings().filter(row=>row.pending===true).toArray();
+        list.replaceChildren();
+        if (!rows.length) { list.textContent='没有待处理录音';return; }
+        const labels={saved:'录音已保存',uploading:'上传／等待识别',processing:'正在保存识别结果',failed:'识别失败'};
+        for (const task of rows.sort((a,b)=>b.createdAt-a.createdAt)) {
+            const item=document.createElement('div');
+            item.style.cssText='padding:10px 0;border-bottom:1px solid #ddd;display:grid;gap:8px;';
+            const chat=findVoiceChat(task.target);
+            const label=document.createElement('span');
+            label.textContent=(chat?.remarkName||chat?.realName||chat?.name||'原角色已删除')+' · '+new Date(task.createdAt).toLocaleString();
+            const state=document.createElement('small');
+            state.textContent=(activeTranscriptions.has(task.id)?labels[task.status]:'等待重试')+(task.error?' · '+task.error:'');
+            const actions=document.createElement('div');
+            const action=(text,fn,disabled=false)=>{
+                const b=document.createElement('button');b.type='button';b.className='btn';b.textContent=text;b.disabled=disabled;
+                b.addEventListener('click',()=>Promise.resolve().then(fn).catch(e=>window.showToast?.(e.message)));actions.append(b);
+            };
+            action('重试转写',()=>processWhisperTask(task),activeTranscriptions.has(task.id)||!voiceArchive(chat,task.target));
+            action('保存录音',()=>{
+                const url=URL.createObjectURL(task.audio);const a=document.createElement('a');a.href=url;
+                a.download=task.id+(task.audio.type.includes('mp4')?'.m4a':'.webm');a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
+            });
+            action('删除',async()=>{if(confirm('确定删除这条未完成的录音？')){await voiceRecordings().delete(task.id);await refreshVoiceTasks();}},activeTranscriptions.has(task.id));
+            item.append(label,state,actions);list.append(item);
+        }
+    }
+
+    function openVoiceTasks() {
+        let dialog=document.getElementById('uwu-voice-tasks-dialog');
+        if (!dialog) {
+            dialog=document.createElement('dialog');dialog.id='uwu-voice-tasks-dialog';
+            dialog.style.cssText='width:min(90vw,420px);max-height:70vh;overflow:auto;border:0;border-radius:14px;padding:16px;background:var(--bg-color,#fff);color:var(--text-color,#222);';
+            const heading=document.createElement('h3');heading.textContent='录音转写任务';
+            const list=document.createElement('div');list.dataset.voiceTaskList='';
+            const close=document.createElement('button');close.type='button';close.className='btn';close.textContent='关闭';close.onclick=()=>dialog.close();
+            dialog.append(heading,list,close);document.body.append(dialog);
+        }
+        if (!dialog.open) dialog.showModal();
+        refreshVoiceTasks().catch(e=>window.showToast?.(e.message));
+    }
+
+    async function startWhisperRecording(session) {
+        try {
+            const bridge = window.MouxiAndroid;
+            const audio = await (bridge?.startVoiceRecording
+                ? captureAndroidVoiceAudio(session, bridge)
+                : captureVoiceAudio(session));
+            if (!audio || session.cancelled) return;
+            const task={id:'msg_uvoice_'+session.id,audio,pending:true,target:session.target,
+                sendAsText:!!session.cfg.sendAsText,analyzeProsody:!!session.cfg.analyzeProsody,
+                createdAt:Date.now(),status:'saved'};
+            await voiceRecordings().put(task);
+            await processWhisperTask(task,session.cfg);
+        } catch (error) {
+            if (!session.cancelled) window.showToast?.(error.message || '录音保存失败');
         } finally {
             finishVoiceSession(session);
         }
@@ -515,7 +636,7 @@
         if (recordingSession) return;
         const target = getVoiceTarget();
         if (!target || !findVoiceChat(target)) return;
-        const session = { target, cfg: loadConfig(), released: false, cancelled: false };
+        const session = { id: globalThis.crypto?.randomUUID?.() || `voice_${Date.now()}_${Math.random()}`, target, cfg: loadConfig(), released: false, cancelled: false };
         recordingSession = session;
         holdActive = true;
         holdCancelled = false;
@@ -618,6 +739,7 @@
 
         if (expandBtn) bar.insertBefore(btn, expandBtn.nextSibling);
         else bar.insertBefore(btn, inputWrap);
+        const tasksBtn=document.createElement('button');tasksBtn.type='button';tasksBtn.id='uwu-voice-tasks-btn';tasksBtn.textContent='转写';tasksBtn.className='icon-btn circle-bg';tasksBtn.style.cssText='flex-shrink:0;font-size:11px;width:auto;padding:0 5px';tasksBtn.title='查看转写进度及失败录音';tasksBtn.onclick=openVoiceTasks;btn.after(tasksBtn);
     }
 
     // 2. 在 API 设置页注入「真实语音输入（STT）」配置面板（全宽竖排，手机端无溢出）
@@ -844,6 +966,18 @@
         bootstrap();
     }
 
-    window.VoiceInputPlugin = { loadConfig, saveConfig, startHoldRecording, endHoldRecording, fillOrSendText, bootstrap,
-        isRecordingFor: (id, type) => recordingSession?.target.id === id && recordingSession.target.type === type };
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && recordingSession?.finishNativeRecording) endHoldRecording(true);
+    });
+
+    function finishAndroidPermission(granted) {
+        window.showToast?.(granted
+            ? '麦克风已允许，请重新长按录音'
+            : '请在手机设置中允许某昔专线使用麦克风');
+    }
+
+    window.VoiceInputPlugin = {
+        loadConfig, saveConfig, startHoldRecording, endHoldRecording, fillOrSendText, bootstrap, finishAndroidPermission,
+        isRecordingFor: (id, type) => recordingSession?.target.id === id && recordingSession.target.type === type
+    };
 })();

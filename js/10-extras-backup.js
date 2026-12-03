@@ -3694,7 +3694,7 @@ const backupSnapshot = (() => {
         if (stored.voiceRecordings && !localFull) {
             const chats = [...stored.characters, ...stored.groups].map(row => row.value);
             const ids = voiceRecordingIds(chats);
-            stored.voiceRecordings = stored.voiceRecordings.filter(row => ids.has(row.key));
+            stored.voiceRecordings = stored.voiceRecordings.filter(row => ids.has(row.key) || row.value?.pending === true);
         }
         const secrets = new Set();
         if (!localFull) rememberSecretValue(token, secrets);

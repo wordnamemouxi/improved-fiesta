@@ -569,7 +569,8 @@
     async function refreshVoiceTasks() {
         const button = document.getElementById('uwu-voice-tasks-btn');
         const dialog = document.getElementById('uwu-voice-tasks-dialog');
-        if (button) button.textContent = activeTranscriptions.size ? '转写中' : '转写';
+        const label = button?.querySelector('.expansion-item-name');
+        if (label) label.textContent = activeTranscriptions.size ? '转写中' : '转写任务';
         if (!dialog?.open) return;
         const list = dialog.querySelector('[data-voice-task-list]');
         const rows = await voiceRecordings().filter(row=>row.pending===true).toArray();
@@ -677,6 +678,38 @@
         else if (tooShort) window.showToast?.('按住说话、松开发送（说话时间太短）');
     }
 
+    // Keep the chat composer uncluttered; paginate this tile with the existing + menu.
+    function injectVoiceTasksMenu() {
+        const grid = document.querySelector('#panel-function-area .expansion-grid');
+        if (!grid || document.getElementById('uwu-voice-tasks-btn')) return;
+        const item = document.createElement('div');
+        item.id = 'uwu-voice-tasks-btn';
+        item.className = 'expansion-item';
+        item.setAttribute('role', 'button');
+        item.tabIndex = 0;
+        item.setAttribute('aria-label', '录音转写任务');
+        item.title = '查看转写进度及失败录音';
+        const icon = document.createElement('div');
+        icon.className = 'expansion-item-icon';
+        icon.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8a1 1 0 0 1 2 0v8a1 1 0 0 1-2 0zm4-4a1 1 0 0 1 2 0v16a1 1 0 0 1-2 0zm4 6a1 1 0 0 1 2 0v4a1 1 0 0 1-2 0zm5-3h5v2h-5zm0 4h5v2h-5zm0 4h5v2h-5z"/></svg>';
+        const label = document.createElement('span');
+        label.className = 'expansion-item-name';
+        label.textContent = activeTranscriptions.size ? '转写中' : '转写任务';
+        item.append(icon, label);
+        const open = () => {
+            if (typeof showPanel === 'function') showPanel('none');
+            openVoiceTasks();
+        };
+        item.addEventListener('click', open);
+        item.addEventListener('keydown', event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                open();
+            }
+        });
+        grid.appendChild(item);
+    }
+
     function injectMicButton() {
         const expandBtn = document.getElementById('toggle-expansion-btn');
         const inputWrap = document.querySelector('#message-input-default .input-wrapper');
@@ -739,7 +772,6 @@
 
         if (expandBtn) bar.insertBefore(btn, expandBtn.nextSibling);
         else bar.insertBefore(btn, inputWrap);
-        const tasksBtn=document.createElement('button');tasksBtn.type='button';tasksBtn.id='uwu-voice-tasks-btn';tasksBtn.textContent='转写';tasksBtn.className='icon-btn circle-bg';tasksBtn.style.cssText='flex-shrink:0;font-size:11px;width:auto;padding:0 5px';tasksBtn.title='查看转写进度及失败录音';tasksBtn.onclick=openVoiceTasks;btn.after(tasksBtn);
     }
 
     // 2. 在 API 设置页注入「真实语音输入（STT）」配置面板（全宽竖排，手机端无溢出）
@@ -947,6 +979,7 @@
     function bootstrap() {
         injectStyle();
         injectMicButton();
+        injectVoiceTasksMenu();
         injectApiVoiceInputSettings();
     }
 
@@ -977,7 +1010,7 @@
     }
 
     window.VoiceInputPlugin = {
-        loadConfig, saveConfig, startHoldRecording, endHoldRecording, fillOrSendText, bootstrap, finishAndroidPermission,
+        loadConfig, saveConfig, startHoldRecording, endHoldRecording, fillOrSendText, bootstrap, finishAndroidPermission, injectVoiceTasksMenu,
         isRecordingFor: (id, type) => recordingSession?.target.id === id && recordingSession.target.type === type
     };
 })();

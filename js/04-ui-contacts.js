@@ -1451,6 +1451,8 @@ function setupPhoneScreen() {
 
 function setupFunctionPanelSwiper() {
     const panelArea = document.getElementById('panel-function-area');
+    if (!panelArea) return;
+    window.VoiceInputPlugin?.injectVoiceTasksMenu?.();
     const originalGrid = panelArea.querySelector('.expansion-grid');
     if (!originalGrid) return; 
 

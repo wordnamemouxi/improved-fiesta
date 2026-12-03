@@ -7061,7 +7061,7 @@ function setupChatRoom() {
 }
 
 let activeComposerKey;
-let composerSaveTimer;
+const composerSaveTimers = new Map();
 let restoringChatView = false;
 function chatViewAtBottom() {
     return messageArea.scrollHeight - messageArea.scrollTop - messageArea.clientHeight < 72;
@@ -7078,8 +7078,9 @@ function rememberChatView() {
     const state = {text:messageInput.value,quote:currentQuoteInfo ? {...currentQuoteInfo}:null,bottom:chatViewAtBottom(),
         anchor:anchor?.dataset.id,offset:anchor ? anchor.getBoundingClientRect().top-rect.top:0};
     target.composerViewState=state;
-    clearTimeout(composerSaveTimer);
-    composerSaveTimer=setTimeout(()=>saveSingleChatFast(chat,type),350);
+    const saveKey=JSON.stringify([type,id]);
+    clearTimeout(composerSaveTimers.get(saveKey));
+    composerSaveTimers.set(saveKey,setTimeout(()=>{composerSaveTimers.delete(saveKey);saveSingleChatFast(chat,type);},350));
 }
 function switchChatComposer(chat,type) {
     const key=JSON.stringify([type,chat.id,chat.activeArchiveId]);

@@ -1186,6 +1186,7 @@ window.sendPayResponse = async function(msgId, action) {
 
 
 function addMessageBubble(message, targetChatId, targetChatType) {
+    const followBottom = message.role === 'user' || chatViewAtBottom();
     if (targetChatId !== currentChatId || targetChatType !== currentChatType) {
         const senderChat = (targetChatType === 'private')
             ? db.characters.find(c => c.id === targetChatId)
@@ -1480,7 +1481,7 @@ function addMessageBubble(message, targetChatId, targetChatType) {
                 }
 
                 messageArea.appendChild(bubbleElement);
-                messageArea.scrollTop = messageArea.scrollHeight;
+                if (followBottom) messageArea.scrollTop = messageArea.scrollHeight;
             }
         }
     } else { 
@@ -1567,7 +1568,7 @@ function addMessageBubble(message, targetChatId, targetChatType) {
             }
 
             messageArea.appendChild(bubbleElement);
-            messageArea.scrollTop = messageArea.scrollHeight;
+            if (followBottom) messageArea.scrollTop = messageArea.scrollHeight;
         }
     }
 }
@@ -1693,6 +1694,7 @@ function getActiveArchive(chat) {
 
 function resetArchiveRuntime(data) {
     data.history = [];
+    delete data.composerViewState;
     delete data.memoryBatchState;
     data.memoryJournals = [];
     data.callHistory = [];
@@ -7058,27 +7060,64 @@ function setupChatRoom() {
     document.getElementById('cancel-reply-btn').addEventListener('click', cancelQuoteReply);
 }
 
-const chatComposerDrafts = new Map();
 let activeComposerKey;
-
-function switchChatComposer(chat, type) {
-    const key = JSON.stringify([type, chat.id, chat.activeArchiveId]);
-    if (activeComposerKey === key) return;
-    if (activeComposerKey && (messageInput.value || currentQuoteInfo)) {
-        chatComposerDrafts.set(activeComposerKey, { text: messageInput.value, quote: currentQuoteInfo });
-    }
-    activeComposerKey = key;
-    const draft = chatComposerDrafts.get(key);
-    chatComposerDrafts.delete(key);
-    messageInput.value = draft?.text || '';
+let composerSaveTimer;
+let restoringChatView = false;
+function chatViewAtBottom() {
+    return messageArea.scrollHeight - messageArea.scrollTop - messageArea.clientHeight < 72;
+}
+function rememberChatView() {
+    if (!activeComposerKey || restoringChatView) return;
+    const [type,id,archiveId] = JSON.parse(activeComposerKey);
+    const chat = (type === 'private' ? db.characters : db.groups).find(c=>c.id===id);
+    if (!chat) return;
+    const target = chat.activeArchiveId===archiveId ? chat : chat.archives?.find(a=>a.id===archiveId)?.data;
+    if (!target) return;
+    const rect = messageArea.getBoundingClientRect();
+    const anchor = [...messageArea.querySelectorAll('.message-wrapper[data-id]')].find(e=>e.getBoundingClientRect().bottom>rect.top);
+    const state = {text:messageInput.value,quote:currentQuoteInfo ? {...currentQuoteInfo}:null,bottom:chatViewAtBottom(),
+        anchor:anchor?.dataset.id,offset:anchor ? anchor.getBoundingClientRect().top-rect.top:0};
+    target.composerViewState=state;
+    clearTimeout(composerSaveTimer);
+    composerSaveTimer=setTimeout(()=>saveSingleChatFast(chat,type),350);
+}
+function switchChatComposer(chat,type) {
+    const key=JSON.stringify([type,chat.id,chat.activeArchiveId]);
+    if(activeComposerKey===key) { rememberChatView(); return chat.composerViewState; }
+    rememberChatView();
+    activeComposerKey=key;
+    const draft=chat.composerViewState;
+    messageInput.value=draft?.text||'';
     cancelQuoteReply();
-    if (draft?.quote && chat.history?.some(message => message.id === draft.quote.id)) {
-        currentQuoteInfo = draft.quote;
-        const preview = document.getElementById('reply-preview-bar');
-        preview.querySelector('.reply-preview-name').textContent = `回复 ${currentQuoteInfo.senderName}`;
-        preview.querySelector('.reply-preview-text').textContent = currentQuoteInfo.content;
+    if(draft?.quote && chat.history?.some(message=>message.id===draft.quote.id)){
+        currentQuoteInfo=draft.quote;
+        const preview=document.getElementById('reply-preview-bar');
+        preview.querySelector('.reply-preview-name').textContent=`回复 ${currentQuoteInfo.senderName}`;
+        preview.querySelector('.reply-preview-text').textContent=currentQuoteInfo.content;
         preview.classList.add('visible');
     }
+    return draft;
+}
+document.addEventListener('input',e=>{if(e.target===messageInput)rememberChatView();});
+document.addEventListener('scroll',e=>{if(e.target===messageArea)rememberChatView();},true);
+function restoreChatView(chat,state,key) {
+    restoringChatView=true;
+    currentPage=1;
+    renderMessages(false,false);
+    const index=state?.anchor ? chat.history?.findIndex(m=>m.id===state.anchor) : -1;
+    if(state && !state.bottom && index>=0){
+        const pageSize=typeof MESSAGES_PER_PAGE!=='undefined'?MESSAGES_PER_PAGE:20;
+        const pages=Math.ceil((chat.history.length-index)/pageSize);
+        while(currentPage<pages){currentPage++;renderMessages(true,false);}
+    }
+    switchScreen('chat-room-screen');
+    requestAnimationFrame(()=>{
+        if(activeComposerKey!==key)return;
+        const anchor=state&&!state.bottom&&[...messageArea.querySelectorAll('.message-wrapper[data-id]')].find(e=>e.dataset.id===state.anchor);
+        if(anchor)messageArea.scrollTop+=anchor.getBoundingClientRect().top-messageArea.getBoundingClientRect().top-state.offset;
+        else messageArea.scrollTop=messageArea.scrollHeight;
+        restoringChatView=false;
+    });
 }
 
 function openChatRoom(chatId, type) {
@@ -7096,7 +7135,7 @@ function openChatRoom(chatId, type) {
         saveData();
         renderChatList(); 
     }
-    switchChatComposer(chat, type);
+    const savedView = switchChatComposer(chat, type);
     exitMultiSelectMode();
     cancelMessageEdit();
     chatRoomTitle.textContent = (type === 'private') ? chat.remarkName : chat.name;
@@ -7190,12 +7229,7 @@ function openChatRoom(chatId, type) {
     }
 
     updateCustomBubbleStyle(chatId, chat.customBubbleCss, chat.useCustomBubbleCss);
-    renderMessages(false, true);
-    switchScreen('chat-room-screen');
-    
-    requestAnimationFrame(() => {
-        void document.body.offsetHeight; 
-    });
+    restoreChatView(chat,savedView,activeComposerKey);
 }
 
 async function sendMessage() {
@@ -7276,6 +7310,7 @@ async function sendMessage() {
     chat.history.push(message);
     addMessageBubble(message, currentChatId, currentChatType);
     if (currentQuoteInfo) cancelQuoteReply();
+    rememberChatView();
     triggerHapticFeedback('success');
 
     if (chat.history.length > 0 && chat.history.length % 300 === 0) {

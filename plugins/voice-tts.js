@@ -67,9 +67,18 @@
         } catch (e) {}
     }
 
-    function getVoiceCacheKey(chatId, msgId, text) {
-        if (msgId) return `msg::${chatId || ''}::${msgId}`;
-        return `txt::${chatId || ''}::${(text || '').trim()}`;
+    async function getVoiceCacheKey(chat, msgId, options, kind = 'msg') {
+        // Never store plaintext API credentials in cache keys.
+        const { apiKey, ...settings } = options;
+        const data = JSON.stringify([kind, chat?.id, chat?.activeArchiveId, msgId, settings]);
+        if (!globalThis.crypto?.subtle) return 'uncached::' + Date.now() + '::' + Math.random();
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([data, apiKey || ''])));
+        return 'v2::' + Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('');
+    }
+    function isLiveCall(session, chat) {
+        const state = window.VideoCallModule?.state;
+        return !!session && state?.callSession === session && session.chat === chat
+            && session.status === 'connected' && session.archiveId === chat.activeArchiveId;
     }
     let currentAudio = null;
     let currentBubbleEl = null;
@@ -277,12 +286,11 @@
         stopCurrentAudio();
         const version = playbackVersion;
         const voice = chat?.voiceTts || {};
-        const cacheKey = getVoiceCacheKey(chat?.id, msgId, text);
 
         try {
             currentBubbleEl = bubbleEl;
             bubbleEl.classList.add('uwu-voice-loading');
-            const blobUrl = await getBubbleAudioUrl(cacheKey, {
+            const options = {
                 provider: voice.provider || cfg.provider || 'siliconflow',
                 apiKey: (cfg.apiKey || '').trim(),
                 groupId: (cfg.groupId || '').trim(),
@@ -294,9 +302,12 @@
                 pitch: voice.pitch ?? 0,
                 emotion: (voice.emotion || '').trim(),
                 stylePrefix: (voice.stylePrefix || '').trim()
-            }, forceRegenerate);
-
+            };
+            const cacheKey = await getVoiceCacheKey(chat, msgId, options);
             if (version !== playbackVersion) return;
+            const blobUrl = await getBubbleAudioUrl(cacheKey, options, forceRegenerate);
+
+            if (version !== playbackVersion || !bubbleEl.isConnected) return;
             bubbleEl.classList.remove('uwu-voice-loading');
             bubbleEl.classList.add('uwu-voice-playing');
             const audio = new Audio(blobUrl);
@@ -733,8 +744,8 @@
         return txt || raw.replace(/<[^>]+>/g, '').trim();
     }
 
-    async function autoPlayCallVoice(text, chat) {
-        if (!chat?.voiceTts?.enabled || !text) return;
+    async function autoPlayCallVoice(text, chat, session = window.VideoCallModule?.state?.callSession) {
+        if (!chat?.voiceTts?.enabled || !text || !isLiveCall(session, chat)) return;
         const cfg = loadConfig();
         const provider = chat?.voiceTts?.provider || cfg.provider || 'fish';
         const voiceId = (chat?.voiceTts?.voiceId || '').trim();
@@ -746,11 +757,9 @@
         if (!cleanSpoken) return;
 
         stopCurrentAudio();
+        const version = playbackVersion;
         try {
-            const cacheKey = `call::${provider}::${voiceId}::${cleanSpoken}`;
-            let blobUrl = audioCache.get(cacheKey);
-            if (!blobUrl) {
-                const callBlob = await synthesizeSpeech({
+            const options = {
                     provider,
                     apiKey: (cfg.apiKey || '').trim(),
                     groupId: (cfg.groupId || '').trim(),
@@ -762,10 +771,11 @@
                     pitch,
                     emotion,
                     stylePrefix
-                });
-                blobUrl = callBlob instanceof Blob ? URL.createObjectURL(callBlob) : callBlob;
-                audioCache.set(cacheKey, blobUrl);
-            }
+            };
+            const cacheKey = await getVoiceCacheKey(chat, null, options, 'call');
+            if (!isLiveCall(session, chat) || version !== playbackVersion) return;
+            const blobUrl = await getBubbleAudioUrl(cacheKey, options, false);
+            if (!isLiveCall(session, chat) || version !== playbackVersion) return;
             const audio = new Audio(blobUrl);
             currentAudio = audio;
             audio.onended = () => { if (currentAudio === audio) stopCurrentAudio(); };
@@ -780,9 +790,10 @@
         if (typeof window.getCallReply !== 'function' || window.getCallReply.__voiceCallWrapped) return;
         const origGetCallReply = window.getCallReply;
         const wrapped = async function (chat, callType, callContext, onStreamUpdate) {
+            const session = window.VideoCallModule?.state?.callSession;
             const result = await origGetCallReply.apply(this, arguments);
-            if (typeof result === 'string' && result.trim() && chat?.voiceTts?.enabled) {
-                autoPlayCallVoice(result, chat).catch(() => {});
+            if (typeof result === 'string' && result.trim() && chat?.voiceTts?.enabled && isLiveCall(session, chat)) {
+                autoPlayCallVoice(result, chat, session).catch(() => {});
             }
             return result;
         };

@@ -4240,7 +4240,10 @@ async function getAiReply(chatId, chatType, isBackground = false) {
 
     } catch (error) {
         if (!isBackground) showApiError(error);
-        else console.error("Background Auto-Reply Error:", error);
+        else {
+            console.error("Background Auto-Reply Error:", error);
+            return { apiError: classifyApiError(error) };
+        }
     } finally {
         __uwuInFlightChatIds.delete(chatId);
         if (!isBackground && currentChatId === chatId) {

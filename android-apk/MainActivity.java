@@ -279,6 +279,9 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void cancelCharacterAlarm(String chatId) {
             CharacterAlarm.cancel(MainActivity.this, chatId);
         }
+        @JavascriptInterface public String getCharacterAlarmStatus(String chatId) {
+            return CharacterAlarm.status(MainActivity.this,chatId);
+        }
 
         @JavascriptInterface public boolean startBackgroundTest(String chatId, String token) {
             if (!"granted".equals(permission()) || chatId == null || chatId.length() > 512
@@ -333,6 +336,31 @@ public final class MainActivity extends Activity {
 
 
     public static final class CharacterAlarm extends BroadcastReceiver {
+        static android.content.SharedPreferences state(Context context) {
+            return context.getSharedPreferences("mouxi_character_alarms", Context.MODE_PRIVATE);
+        }
+        static void report(Context context, String chat, String status) {
+            state(context).edit().putString("status:"+chat,status).putLong("at:"+chat,System.currentTimeMillis()).apply();
+        }
+        static String status(Context context,String chat) {
+            return state(context).getString("status:"+chat,"尚未执行");
+        }
+        static boolean current(Context context,String chat,String token) {
+            return token.equals(state(context).getString("token:"+chat,token));
+        }
+        static void retry(Context context,String chat,String token,long delay,boolean failure) {
+            if(!current(context,chat,token))return;
+            try {
+                long now=System.currentTimeMillis();
+                if(now-Long.parseLong(token)>86400000L)return;
+                if(failure) {
+                    int attempts=state(context).getInt("attempts:"+chat,0)+1;
+                    state(context).edit().putInt("attempts:"+chat,attempts).apply();
+                    if(attempts>2){report(context,chat,"原生重试已达上限");return;}
+                }
+                schedule(context,chat,token,now+delay);
+            } catch(RuntimeException ignored) {}
+        }
         static PendingIntent intent(Context context, String chat, String token, int mode) {
             Intent alarm = new Intent(context, CharacterAlarm.class)
                 .setData(new Uri.Builder().scheme("mouxi").authority("character-alarm").appendPath(chat).build())
@@ -352,6 +380,11 @@ public final class MainActivity extends Activity {
                 long now = System.currentTimeMillis();
                 if (due <= 0 || due > now + 172800000L + 60000) return false;
                 schedule(context, chat, token, Math.max(due, now + 1000));
+                android.content.SharedPreferences prefs=state(context);
+                android.content.SharedPreferences.Editor edit=prefs.edit();
+                if(!token.equals(prefs.getString("token:"+chat,"")))edit.putInt("attempts:"+chat,0);
+                edit.putString("token:"+chat,token).apply();
+                report(context,chat,"系统预约已设置");
                 return true;
             } catch (RuntimeException error) {
                 return false;
@@ -360,6 +393,7 @@ public final class MainActivity extends Activity {
 
         static void cancel(Context context, String chat) {
             if (chat == null || chat.isEmpty() || chat.length() > 512) return;
+            state(context).edit().putString("token:"+chat,"").apply();
             PendingIntent alarm = intent(context, chat, "", PendingIntent.FLAG_NO_CREATE);
             if (alarm != null) {
                 context.getSystemService(AlarmManager.class).cancel(alarm);
@@ -371,12 +405,11 @@ public final class MainActivity extends Activity {
             MainActivity page = BackgroundTest.owner.get();
             String chat = message.getStringExtra("chat");
             String token = message.getStringExtra("token");
-            if (chat == null || token == null) return;
+            if (chat == null || token == null || !current(context,chat,token)) return;
+            report(context,chat,"系统已唤醒");
             if (!BackgroundTest.active.compareAndSet(null, token)) {
-                long now = System.currentTimeMillis();
-                try {
-                    if (now - Long.parseLong(token) < 180000L) schedule(context, chat, token, now + 45000L);
-                } catch (RuntimeException ignored) {}
+                report(context,chat,"后台服务忙，等待队列");
+                retry(context,chat,token,45000L,false);
                 return;
             }
             BackgroundTest.workerRequired = page == null || page.isDestroyed() || page.isFinishing();
@@ -386,6 +419,8 @@ public final class MainActivity extends Activity {
             } catch (RuntimeException error) {
                 BackgroundTest.workerRequired = false;
                 BackgroundTest.active.compareAndSet(token, null);
+                report(context,chat,"系统阻止后台启动，等待重试");
+                retry(context,chat,token,120000L,true);
                 android.util.Log.w("Mouxi", "Android blocked scheduled generation", error);
             }
         }
@@ -436,7 +471,7 @@ public final class MainActivity extends Activity {
             if (token == null || !token.equals(active.get())) { finish(null); return START_NOT_STICKY; }
             cpu = getSystemService(android.os.PowerManager.class).newWakeLock(
                 android.os.PowerManager.PARTIAL_WAKE_LOCK, "mouxi:test");
-            cpu.acquire(125000);
+            cpu.acquire(scheduled ? 165000 : 125000);
             handler.postDelayed(() -> {
                 MainActivity page = owner.get();
                 if (scheduled && (workerRequired || page == null || page.isFinishing() || page.isDestroyed())) {
@@ -457,8 +492,12 @@ public final class MainActivity extends Activity {
                 MainActivity page = owner.get();
                 if (!scheduled && page != null && !page.isDestroyed()) page.web.evaluateJavascript(
                     "window.expireMouxiBackgroundTest?.(" + JSONObject.quote(chat) + "," + JSONObject.quote(token) + ")", null);
+                if(scheduled) {
+                    CharacterAlarm.report(this,chat,"后台执行超时，等待重试");
+                    CharacterAlarm.retry(this,chat,token,120000L,true);
+                }
                 finish(scheduled ? null : "已到点，但未收到生成结果。页面可能暂停，或模型接口请求超时");
-            }, 120000);
+            }, scheduled ? 155000 : 120000);
             return START_NOT_STICKY;
         }
 

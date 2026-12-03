@@ -31,7 +31,7 @@
         const recentText = recentUser.join('\n');
         const userKeys = recentUser.map(norm).filter(Boolean);
         const recentIndexes = new Set(history.map((m,i)=>({m,i})).filter(({m})=>!m.theaterReading && ['user','assistant'].includes(m.role) && !m.isThinking).slice(-8).map(({i})=>i));
-        const recentStart = recentIndexes.size ? Math.min(...recentIndexes) : 0;
+        const recentStart = recentIndexes.size < 8 ? 0 : Math.min(...recentIndexes);
         const next = history.map((message,index) => {
             if (!message.theaterReading) return message;
             const snapshot = message.theaterSnapshot;

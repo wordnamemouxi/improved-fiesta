@@ -3453,6 +3453,10 @@ const backupSnapshot = (() => {
         || (table === 'globalSettings' && typeof key === 'string' &&
             (secretField(key, false) || transient.has(normalize(key))));
     const isExcludedStore = name => /^(?:cache|caches|sessioncache|temporary|runtime)(?:$|_)/i.test(name);
+    const excludeRow = (table, key, localFull) => localFull
+        ? (table === 'storage' && key === '章鱼喷墨机') || (table === 'globalSettings' && typeof key === 'string'
+            && (['ghconfig','githubconfig','githubtoken'].includes(normalize(key)) || transient.has(normalize(key))))
+        : isExcludedRow(table,key);
     const isArchiveSetting = name => scopeNames.has(normalize(name));
     const encoded = new TextEncoder();
     const typedArrays = {
@@ -3478,6 +3482,32 @@ const backupSnapshot = (() => {
             for (const [key, value] of Object.entries(values)) {
                 if (value === null) localStorage.removeItem(key);
                 else localStorage.setItem(key, value);
+            }
+        }
+    });
+
+    // Voice/STT configuration lives outside Dexie. Capture as structured objects so cloud
+    // snapshots can redact credentials, while local full backups retain them.
+    const voiceKeys = ['uwu_voice_tts_config', 'uwu_voice_input_config'];
+    const readVoiceConfig = key => {
+        const raw = localStorage.getItem(key);
+        if (raw === null) return null;
+        const value = JSON.parse(raw);
+        if (!record(value)) throw new Error('语音 API 设置格式无效：' + key);
+        return value;
+    };
+    register('voice-settings', {
+        capture: () => Object.fromEntries(voiceKeys.map(key => [key, readVoiceConfig(key)])),
+        validate: values => record(values) && Object.entries(values).every(([key,value]) => voiceKeys.includes(key)
+            && (value === null || record(value))),
+        apply: (values, { localFull = false } = {}) => {
+            for (const [key,value] of Object.entries(values)) {
+                if (value === null) {
+                    if (localFull) localStorage.removeItem(key);
+                    continue;
+                }
+                const next = localFull ? value : localFields(value, readVoiceConfig(key), { scoped:true, merge:true });
+                localStorage.setItem(key,JSON.stringify(next));
             }
         }
     });
@@ -3655,20 +3685,20 @@ const backupSnapshot = (() => {
         return rows;
     }
 
-    async function create(token) {
+    async function create(token, { localFull = false } = {}) {
         if (!dexieDB?.isOpen()) throw new Error('数据库尚未打开');
         await saveData();
         const tables = dexieDB.tables.filter(table => !isExcludedStore(table.name));
         const stored = await dexieDB.transaction('r', tables, async () =>
             Object.fromEntries(await Promise.all(tables.map(async table => [table.name, await rowsFor(table)]))));
-        if (stored.voiceRecordings) {
+        if (stored.voiceRecordings && !localFull) {
             const chats = [...stored.characters, ...stored.groups].map(row => row.value);
             const ids = voiceRecordingIds(chats);
             stored.voiceRecordings = stored.voiceRecordings.filter(row => ids.has(row.key));
         }
         const secrets = new Set();
-        rememberSecretValue(token, secrets);
-        for (const [name, rows] of Object.entries(stored)) {
+        if (!localFull) rememberSecretValue(token, secrets);
+        if (!localFull) for (const [name, rows] of Object.entries(stored)) {
             for (const { key, value } of rows) {
                 if (isExcludedRow(name, key)) rememberSecretValue(value?.value, secrets);
                 else rememberSecrets(value, secrets);
@@ -3676,7 +3706,8 @@ const backupSnapshot = (() => {
         }
         const external = Object.fromEntries(await Promise.all([...adapters].map(async ([id, adapter]) =>
             [id, await adapter.capture()])));
-        rememberSecrets(external, secrets);
+        if (!localFull) rememberSecrets(external, secrets);
+        const exportValue = value => localFull ? value : project(value,secrets);
         const files = [];
         const assets = [];
         const codec = archiveCodec(assets, secrets);
@@ -3684,16 +3715,16 @@ const backupSnapshot = (() => {
         for (const [name, rows] of Object.entries(stored)) {
             const chunks = [encoded.encode('[')];
             for (const { key, value } of rows) {
-                if (isExcludedRow(name, key)) continue;
-                const entry = [codec.encode(project(key, secrets)), codec.encode(project(value, secrets))];
+                if (excludeRow(name, key, localFull)) continue;
+                const entry = [codec.encode(exportValue(key)), codec.encode(exportValue(value))];
                 chunks.push(encoded.encode((chunks.length === 1 ? '' : ',') + JSON.stringify(entry)));
             }
             chunks.push(encoded.encode(']'));
             files.push({ path: tablePath(name), chunks });
         }
-        const externalData = codec.encode(project(external, secrets));
+        const externalData = codec.encode(exportValue(external));
         addJson('snapshot.json', {
-            format, version, schemaVersion: dexieDB.verno, appVersion, createdAt: Date.now(),
+            format, version, ...(localFull?{mode:'local-full'}:{}), schemaVersion: dexieDB.verno, appVersion, createdAt: Date.now(),
             tables: Object.keys(stored), assets: assets.length, external: externalData
         });
         for (const [index, blob] of assets.entries()) files.push({ path: assetPath(index), blob });
@@ -3706,13 +3737,14 @@ const backupSnapshot = (() => {
         if (path && indexedDB.cmp(key, Dexie.getByKeyPath(value, path)) !== 0) throw new Error('快照主键与记录不符');
     }
 
-    async function prepare(files) {
+    async function prepare(files, { localFull = false } = {}) {
         const read = async path => {
             const blob = files.get(path);
             if (!blob) throw new Error('备份缺少 ' + path);
             return JSON.parse(await blob.text());
         };
         const header = await read('snapshot.json');
+        if ((header?.mode==='local-full') !== localFull) throw new Error('本地全量备份与 GitHub 快照格式不可混用');
         if (!record(header) || header.format !== format || header.version !== version
             || !Number.isInteger(header.schemaVersion) || header.schemaVersion < 1 || header.schemaVersion > dexieDB.verno
             || typeof header.appVersion !== 'string' || !Array.isArray(header.tables)
@@ -3734,8 +3766,9 @@ const backupSnapshot = (() => {
             for (const entry of data) {
                 if (!Array.isArray(entry) || entry.length !== 2) throw new Error('备份记录格式无效');
                 const key = await codec.decode(entry[0]);
-                if (isExcludedRow(name, key)) continue;
-                const value = project(await codec.decode(entry[1]));
+                if (excludeRow(name, key, localFull)) continue;
+                const decoded = await codec.decode(entry[1]);
+                const value = localFull ? decoded : project(decoded);
                 validateKey(table, key, value);
                 rows.push({ key, value });
             }
@@ -3745,12 +3778,13 @@ const backupSnapshot = (() => {
             }
             tables.set(table, rows);
         }
-        const external = project(await codec.decode(header.external));
+        const decodedExternal = await codec.decode(header.external);
+        const external = localFull ? decodedExternal : project(decodedExternal);
         if (!record(external)) throw new Error('备份适配器索引无效');
         for (const [id, value] of Object.entries(external)) {
             if (!await adapters.get(id)?.validate(value)) throw new Error('备份适配器无法恢复：' + id);
         }
-        return { tables, external, header };
+        return { tables, external, header, localFull };
     }
 
     const legacyKeys = ['characters', 'groups', 'worldBooks', 'myStickers', 'memoryBackups'];
@@ -3781,7 +3815,7 @@ const backupSnapshot = (() => {
         return localFields(clean, db, { merge: true });
     }
 
-    async function restore({ tables, external }) {
+    async function restore({ tables, external, localFull = false }) {
         const checkpoints = new Map(await Promise.all(Object.keys(external).map(async id =>
             [id, await adapters.get(id).capture()])));
         const touched = [];
@@ -3790,11 +3824,11 @@ const backupSnapshot = (() => {
                 for (const [table, rows] of tables) {
                     const outOfLine = !table.schema.primKey.keyPath;
                     const retained = ['globalSettings', 'storage'].includes(table.name)
-                        ? (await rowsFor(table)).filter(({ key }) => isExcludedRow(table.name, key)
-                            || (table.name === 'globalSettings' && typeof key === 'string' && isArchiveSetting(key))) : [];
+                        ? (await rowsFor(table)).filter(({ key }) => excludeRow(table.name, key, localFull)
+                            || (!localFull && table.name === 'globalSettings' && typeof key === 'string' && isArchiveSetting(key))) : [];
                     const keys = rows.map(({ key }) => key);
                     const previous = await table.bulkGet(keys);
-                    const values = rows.map(({ value }, index) => localFields(value, previous[index], { merge: true }));
+                    const values = rows.map(({ value }, index) => localFull ? value : localFields(value, previous[index], { merge: true }));
                     for (const { key, value } of retained) {
                         if (!keys.includes(key)) { keys.push(key); values.push(value); }
                     }
@@ -3804,13 +3838,13 @@ const backupSnapshot = (() => {
                 }
                 for (const [id, value] of Object.entries(external)) {
                     touched.push(id);
-                    const applying = adapters.get(id).apply(value);
+                    const applying = adapters.get(id).apply(value, { localFull });
                     if (typeof applying?.then === 'function') await Dexie.waitFor(applying);
                 }
             });
         } catch (error) {
             for (const id of touched.reverse()) {
-                try { await adapters.get(id).apply(checkpoints.get(id)); }
+                try { await adapters.get(id).apply(checkpoints.get(id), { localFull:true }); }
                 catch (rollback) { console.error('备份适配器回滚失败', id, rollback); }
             }
             throw error;
@@ -4605,13 +4639,19 @@ function renderTutorialContent() {
             try {
                 showToast('正在导入数据，请稍候...');
 
-                const decompressionStream = new DecompressionStream('gzip');
-                const decompressedStream = file.stream().pipeThrough(decompressionStream);
-                const jsonString = await new Response(decompressedStream).text();
-
-                let data = JSON.parse(jsonString);
-
-                const importResult = await importBackupData(data);
+                const magic = new Uint8Array(await file.slice(0,4).arrayBuffer());
+                let importResult;
+                if (magic[0]===0x50&&magic[1]===0x4b) {
+                    const files = await backupZip.extract(file);
+                    const prepared = await backupSnapshot.prepare(files,{localFull:true});
+                    await backupSnapshot.restore(prepared);
+                    importResult = { success:true,message:'全量数据库、附件与 API 配置已恢复。' };
+                } else {
+                    const decompressionStream = new DecompressionStream('gzip');
+                    const decompressedStream = file.stream().pipeThrough(decompressionStream);
+                    const jsonString = await new Response(decompressedStream).text();
+                    importResult = await importBackupData(JSON.parse(jsonString));
+                }
 
                 if (importResult.success) {
                     showToast(`数据导入成功！${importResult.message} 应用即将刷新。`);
@@ -5221,14 +5261,7 @@ async function triggerManualBackup() {
     try {
         showToast('正在准备导出数据...');
 
-        const fullBackupData = await createFullBackupData({ includeMemory: true });
-
-        const jsonString = JSON.stringify(fullBackupData);
-        const dataBlob = new Blob([jsonString]);
-
-        const compressionStream = new CompressionStream('gzip');
-        const compressedStream = dataBlob.stream().pipeThrough(compressionStream);
-        const compressedBlob = await new Response(compressedStream, { headers: { 'Content-Type': 'application/octet-stream' } }).blob();
+        const compressedBlob = await backupZip.create(await backupSnapshot.create(null, { localFull:true }));
 
         const url = URL.createObjectURL(compressedBlob);
         const a = document.createElement('a');

@@ -5564,6 +5564,10 @@ function handleMessageLongPress(messageWrapper, x, y) {
             menuItems.push({label: '编辑', action: () => startMessageEdit(messageId)});
         }
         
+        if (isVoiceMessage && message.role === 'user' && message.hasVoiceRecording) {
+            menuItems.push({label: '编辑识别文字', action: () => startMessageEdit(messageId)});
+        }
+
         if (!isInvisibleMessage) {
             menuItems.push({label: '引用', action: () => startQuoteReply(messageId)});
         }

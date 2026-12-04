@@ -928,15 +928,27 @@
     if (typeof window.openChatRoom === 'function') {
         const openChatRoom = window.openChatRoom;
         window.openChatRoom = function () {
+            const before=getVoiceTarget();
             const result = openChatRoom.apply(this, arguments);
+            if(before&&!isVoiceTargetOpen(before)){++playbackRequest;stopPlayingRecording();}
             restoreVoiceDraft();
             return result;
         };
     }
 
+    function observePlaybackScreen(){
+        const screen=document.getElementById('chat-room-screen');
+        if(!screen||typeof MutationObserver==='undefined')return;
+        new MutationObserver(()=>{if(!screen.classList.contains('active')){++playbackRequest;stopPlayingRecording();}}).observe(screen,{attributes:true,attributeFilter:['class']});
+    }
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',observePlaybackScreen,{once:true});else observePlaybackScreen();
+    window.addEventListener('pagehide',()=>{++playbackRequest;stopPlayingRecording();});
+
     function stopPlayingRecording() {
         if (!playingRecording) return;
         playingRecording.audio.pause();
+        playingRecording.audio.removeAttribute('src');
+        playingRecording.audio.load();
         URL.revokeObjectURL(playingRecording.url);
         playingRecording = null;
     }

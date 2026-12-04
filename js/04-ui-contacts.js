@@ -1867,9 +1867,13 @@ function handleChatListLongPress(chatId, chatType, x, y) {
     createContextMenu(menuItems, x, y);
 }
 
+const chatListRowStates = new WeakMap();
 function renderChatList() {
+    const perfStart=performance.now();
     const chatListContainer = document.getElementById('chat-list-container');
-    chatListContainer.innerHTML = '';
+    const existing=new Map([...chatListContainer.children].filter(el=>el.classList.contains('chat-item')).map(el=>[JSON.stringify([el.dataset.type,el.dataset.id]),el]));
+    const wanted=new Set();
+    let position=chatListContainer.firstElementChild;
     
     if (document.getElementById('chat-category-tabs').children.length === 0) {
         renderChatFolders();
@@ -1905,9 +1909,9 @@ function renderChatList() {
             } else {
                 invisibleRegex = /\[.*?(?:接收|退回).*?的转账\]|\[.*?更新状态为：.*?\]|\[.*?已接收礼物\]|\[system:.*?\]|\[.*?邀请.*?加入了群聊\]|\[.*?修改群名为：.*?\]|\[system-display:.*?\]/;
             }
-            const visibleHistory = chat.history.filter(msg => msg.theaterReading === true || !invisibleRegex.test(msg.content));
-            if (visibleHistory.length > 0) {
-                const lastMsg = visibleHistory[visibleHistory.length - 1];
+            let lastMsg;
+            for(let i=chat.history.length-1;i>=0;i--){const msg=chat.history[i];if(msg.theaterReading===true||!invisibleRegex.test(msg.content)){lastMsg=msg;break;}}
+            if (lastMsg) {
                 const urlRegex = /^(https?:\/\/[^\s]+\.(?:jpg|jpeg|png|gif|webp|bmp|svg)|data:image\/[a-z]+;base64,)/i;
                 const imageRecogRegex = /\[.*?发来了一张图片：\]/
                 const voiceRegex = /\[.*?的语音：.*?\]/;
@@ -1965,7 +1969,9 @@ function renderChatList() {
                 
             }
         }
-        const li = document.createElement('li');
+        const rowKey=JSON.stringify([chat.type,chat.id]);
+        const li=existing.get(rowKey)||document.createElement('li');
+        wanted.add(rowKey);
         li.className = 'list-item chat-item';
         if (chat.isPinned) li.classList.add('pinned');
         li.dataset.id = chat.id;
@@ -1995,8 +2001,11 @@ function renderChatList() {
         const unreadClass = unreadCount > 0 ? 'visible' : '';
         const unreadText = unreadCount > 99 ? '99+' : unreadCount;
 
+        const state=[chat.avatar,itemName,Boolean(chat.isPinned),lastMessageText,timeString,unreadCount];
+        const previous=chatListRowStates.get(li);
+        if(!previous||state.some((value,i)=>value!==previous[i])) {
         li.innerHTML = `
-            <img src="${chat.avatar}" alt="${itemName}" class="chat-avatar ${avatarClass}">
+            <img src="${chat.avatar}" alt="${itemName}" class="chat-avatar ${avatarClass}" decoding="async">
             <div class="item-details">
                 <div class="item-details-row" style="justify-content: flex-start; align-items: center;">
                     <div class="item-name">${itemName}</div>
@@ -2011,8 +2020,13 @@ function renderChatList() {
                 <span class="unread-badge ${unreadClass}">${unreadText}</span>
             </div>`;
 
-        chatListContainer.appendChild(li);
+        chatListRowStates.set(li,state);
+        }
+        if(li!==position) chatListContainer.insertBefore(li,position);
+        position=li.nextElementSibling;
     });
+    for(const [key,el] of existing) if(!wanted.has(key))el.remove();
+    globalThis.MouxiRequestDiagnostics?.timing('聊天列表刷新',performance.now()-perfStart);
 }
 ;
 // --- 角色导入与创建模块 ---

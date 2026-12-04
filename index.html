@@ -14487,6 +14487,11 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 
 </style>
     <link href="./js/theater-pixel.css?v=20261202" rel="stylesheet">
+<style>
+@supports (content-visibility:auto) {
+  #chat-room-screen .mouxi-older-bubble { content-visibility:auto; contain-intrinsic-size:auto 70px; }
+}
+</style>
 </head>
 
 <body>
@@ -14836,6 +14841,10 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
                     <details class="api-settings-fold" id="mouxi-request-diagnostics">
                         <summary><span class="api-fold-title">API 请求用量</span><span class="api-fold-description">最近聊天请求的 Token、上下文构成与节省量</span></summary>
                         <div class="api-fold-content" id="mouxi-request-diagnostics-body" style="padding:14px;overflow-wrap:anywhere"></div>
+                    </details>
+                    <details class="api-settings-fold" id="mouxi-performance">
+                        <summary><span class="api-fold-title">本地性能诊断</span><span class="api-fold-description">聊天渲染、保存、记忆检索与 API 耗时</span></summary>
+                        <div class="api-fold-content" id="mouxi-performance-body" style="padding:14px;line-height:1.8;font-size:13px"></div>
                     </details>
                     <details class="api-settings-fold" id="api-chat-settings">
                         <summary>
@@ -17446,12 +17455,12 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 
 
 <!-- [2. 核心交互层] -->
-<script src="./js/04-ui-contacts.js?v=20261203-0119"></script>       <!-- UI交互：界面切换、主屏幕逻辑、右键菜单 -->
+<script src="./js/04-ui-contacts.js?v=20261204-0122"></script>       <!-- UI交互：界面切换、主屏幕逻辑、右键菜单 -->
 <!-- Chat Modules -->
 
 
-<script src="./js/16-request-diagnostics.js?v=20261204-0121"></script>
-<script src="./js/05-chat-ai.js?v=20261204-0121"></script>
+<script src="./js/16-request-diagnostics.js?v=20261204-0122"></script>
+<script src="./js/05-chat-ai.js?v=20261204-0122"></script>
 
     
     
@@ -17531,6 +17540,6 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
     <script src="./plugins/smart-auto-reply.js?v=20261201-call-theater"></script>
     <script src="./plugins/voice-tts.js?v=20261124-voice-settings"></script>
     <script src="./plugins/voice-prosody.js?v=20261201"></script>
-    <script src="./plugins/voice-input.js?v=20261204-0121"></script>
+    <script src="./plugins/voice-input.js?v=20261204-0122"></script>
 </body>
 </html>

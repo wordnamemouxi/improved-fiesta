@@ -928,9 +928,9 @@
     if (typeof window.openChatRoom === 'function') {
         const openChatRoom = window.openChatRoom;
         window.openChatRoom = function () {
-            const before=getVoiceTarget();
+            ++playbackRequest;
             const result = openChatRoom.apply(this, arguments);
-            if(before&&!isVoiceTargetOpen(before)){++playbackRequest;stopPlayingRecording();}
+            if(playingRecording&&!isVoiceTargetOpen(playingRecording.target))stopPlayingRecording();
             restoreVoiceDraft();
             return result;
         };
@@ -946,11 +946,14 @@
 
     function stopPlayingRecording() {
         if (!playingRecording) return;
-        playingRecording.audio.pause();
-        playingRecording.audio.removeAttribute('src');
-        playingRecording.audio.load();
-        URL.revokeObjectURL(playingRecording.url);
-        playingRecording = null;
+        const {audio,url}=playingRecording;
+        playingRecording=null;
+        audio.onended=null;
+        audio.onerror=null;
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+        URL.revokeObjectURL(url);
     }
 
     document.addEventListener('click', async event => {
@@ -969,7 +972,7 @@
             if (!saved?.audio) return;
             const url = URL.createObjectURL(saved.audio);
             const audio = new Audio(url);
-            playingRecording = { id, audio, url };
+            playingRecording = { id, audio, url, target };
             audio.onended = () => {
                 if (playingRecording?.audio === audio) stopPlayingRecording();
             };

@@ -2026,7 +2026,7 @@ function renderChatList() {
         position=li.nextElementSibling;
     });
     for(const [key,el] of existing) if(!wanted.has(key))el.remove();
-    globalThis.MouxiRequestDiagnostics?.timing('聊天列表刷新',performance.now()-perfStart);
+    globalThis.MouxiRequestDiagnostics?.timing?.('聊天列表刷新',performance.now()-perfStart);
 }
 ;
 // --- 角色导入与创建模块 ---

@@ -1,7 +1,7 @@
 // === Message Rendering, Archives, Prompts, AI Core, Chat ===
 // --- 消息渲染模块 ---
 
-function renderMessages(isLoadMore = false, forceScrollToBottom = false) {
+function renderMessages(isLoadMore = false, forceScrollToBottom = false, restoreThroughPage = 0) {
     const chat = (currentChatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
     if (!chat || !chat.history) return;
     const oldScrollHeight = messageArea.scrollHeight;
@@ -10,8 +10,8 @@ function renderMessages(isLoadMore = false, forceScrollToBottom = false) {
     // 确保 MESSAGES_PER_PAGE 存在
     const pageSize = (typeof MESSAGES_PER_PAGE !== 'undefined') ? MESSAGES_PER_PAGE : 20;
 
-    const end = totalMessages - (currentPage - 1) * pageSize;
-    const start = Math.max(0, end - pageSize);
+    const end = restoreThroughPage ? totalMessages : totalMessages - (currentPage - 1) * pageSize;
+    const start = Math.max(0, end - pageSize * (restoreThroughPage || 1));
     const messagesToRender = chat.history.slice(start, end);
     if (!isLoadMore) messageArea.innerHTML = '';
     const fragment = document.createDocumentFragment();
@@ -7101,21 +7101,35 @@ let restoringChatView = false;
 function chatViewAtBottom() {
     return messageArea.scrollHeight - messageArea.scrollTop - messageArea.clientHeight < 72;
 }
-function rememberChatView() {
+function rememberChatView(draftOnly = false) {
     if (!activeComposerKey || restoringChatView) return;
     const [type,id,archiveId] = JSON.parse(activeComposerKey);
     const chat = (type === 'private' ? db.characters : db.groups).find(c=>c.id===id);
     if (!chat) return;
     const target = chat.activeArchiveId===archiveId ? chat : chat.archives?.find(a=>a.id===archiveId)?.data;
     if (!target) return;
-    const rect = messageArea.getBoundingClientRect();
-    const anchor = [...messageArea.querySelectorAll('.message-wrapper[data-id]')].find(e=>e.getBoundingClientRect().bottom>rect.top);
-    const state = {text:messageInput.value,quote:currentQuoteInfo ? {...currentQuoteInfo}:null,bottom:chatViewAtBottom(),
-        anchor:anchor?.dataset.id,offset:anchor ? anchor.getBoundingClientRect().top-rect.top:0};
+    const previous = target.composerViewState;
+    const state = {...(previous || {bottom:true,offset:0}),text:messageInput.value,quote:currentQuoteInfo ? {...currentQuoteInfo}:null};
+    // Typing must not measure or scan the message DOM.
+    if (!draftOnly) {
+        state.bottom = chatViewAtBottom();
+        if (state.bottom) {
+            state.anchor = undefined;
+            state.offset = 0;
+        } else {
+            const rect = messageArea.getBoundingClientRect();
+            const anchor = [...messageArea.querySelectorAll('.message-wrapper[data-id]')].find(e=>e.getBoundingClientRect().bottom>rect.top);
+            state.anchor = anchor?.dataset.id;
+            state.offset = anchor ? anchor.getBoundingClientRect().top-rect.top : 0;
+        }
+    }
+    if (previous && previous.text===state.text && previous.bottom===state.bottom &&
+        previous.anchor===state.anchor && previous.offset===state.offset &&
+        JSON.stringify(previous.quote||null)===JSON.stringify(state.quote||null)) return;
     target.composerViewState=state;
     const saveKey=JSON.stringify([type,id]);
     clearTimeout(composerSaveTimers.get(saveKey));
-    composerSaveTimers.set(saveKey,setTimeout(()=>{composerSaveTimers.delete(saveKey);saveSingleChatFast(chat,type);},350));
+    composerSaveTimers.set(saveKey,setTimeout(()=>{composerSaveTimers.delete(saveKey);saveSingleChatFast(chat,type).catch(error=>console.warn('[Composer] save failed',error));},800));
 }
 function switchChatComposer(chat,type) {
     const key=JSON.stringify([type,chat.id,chat.activeArchiveId]);
@@ -7134,18 +7148,26 @@ function switchChatComposer(chat,type) {
     }
     return draft;
 }
-document.addEventListener('input',e=>{if(e.target===messageInput)rememberChatView();});
-document.addEventListener('scroll',e=>{if(e.target===messageArea)rememberChatView();},true);
+document.addEventListener('input',e=>{if(e.target===messageInput)rememberChatView(true);});
+let composerScrollTimer;
+document.addEventListener('scroll',e=>{
+    if(e.target!==messageArea || restoringChatView || composerScrollTimer) return;
+    const key=activeComposerKey;
+    composerScrollTimer=setTimeout(()=>{
+        composerScrollTimer=undefined;
+        if(activeComposerKey===key) rememberChatView();
+    },150);
+},true);
 function restoreChatView(chat,state,key) {
     restoringChatView=true;
     currentPage=1;
-    renderMessages(false,false);
     const index=state?.anchor ? chat.history?.findIndex(m=>m.id===state.anchor) : -1;
     if(state && !state.bottom && index>=0){
         const pageSize=typeof MESSAGES_PER_PAGE!=='undefined'?MESSAGES_PER_PAGE:20;
-        const pages=Math.ceil((chat.history.length-index)/pageSize);
-        while(currentPage<pages){currentPage++;renderMessages(true,false);}
+        currentPage=Math.max(1,Math.ceil((chat.history.length-index)/pageSize));
     }
+    // Restore the same range in one fragment, avoiding a layout pass per page.
+    renderMessages(false,false,currentPage);
     switchScreen('chat-room-screen');
     requestAnimationFrame(()=>{
         if(activeComposerKey!==key)return;
@@ -7168,7 +7190,7 @@ function openChatRoom(chatId, type) {
 
     if (chat.unreadCount && chat.unreadCount > 0) {
         chat.unreadCount = 0;
-        saveData();
+        saveSingleChatFast(chat,type).catch(error=>console.warn('[Chat] unread save failed',error));
         renderChatList(); 
     }
     const savedView = switchChatComposer(chat, type);
@@ -7271,10 +7293,10 @@ function openChatRoom(chatId, type) {
 async function sendMessage() {
     const text = messageInput.value.trim();
     if (!text || isGenerating) return;
-    messageInput.value = ''; 
-    const chat = (currentChatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
-
+    const chatType = currentChatType;
+    const chat = (chatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
     if (!chat) return;
+    messageInput.value = '';
     if (!chat.history) chat.history = [];
 
     if (db.apiSettings && db.apiSettings.timePerceptionEnabled) {
@@ -7353,7 +7375,10 @@ async function sendMessage() {
         promptForBackupIfNeeded('history_milestone');
     }
 
-    await saveData();
+    const saveKey=JSON.stringify([chatType,chat.id]);
+    clearTimeout(composerSaveTimers.get(saveKey));
+    composerSaveTimers.delete(saveKey);
+    await saveSingleChatFast(chat,chatType);
     renderChatList();
 }
 

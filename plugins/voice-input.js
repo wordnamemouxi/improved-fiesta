@@ -324,7 +324,6 @@
             const archive = voiceArchive(chat, target);
             archive.voiceInputDraft = [archive.voiceInputDraft, clean].filter(Boolean).join('\n');
             await window.saveSingleChatFast(chat, target.type);
-            window.showToast?.('转写已保存到原会话的草稿');
             return true;
         }
 
@@ -535,7 +534,6 @@
                 || (mainUrl ? `${mainUrl}/v1/audio/transcriptions` : 'https://api.openai.com/v1/audio/transcriptions');
             if (!apiKey && !(cfg.endpoint || '').trim()) throw new Error('请配置 Whisper API Key 或接口');
             await update('uploading');
-            window.showToast?.('录音已保存，正在上传并等待识别…');
             const audio = task.audio;
             const ext = audio.type.includes('mp4') ? 'm4a' : 'webm';
             const form = new FormData();
@@ -555,7 +553,6 @@
             if (!await fillOrSendText(transcript,audio,task.target,effective,cues,task.id)) throw new Error('转写结果未写入');
             if (effective.sendAsText) await voiceRecordings().delete(task.id);
             else await voiceRecordings().put({id:task.id,audio});
-            window.showToast?.('语音转写完成');
         } catch (error) {
             const message = error?.message || '语音转写失败';
             await update('failed',message);

@@ -135,7 +135,7 @@ function renderMessages(isLoadMore = false, forceScrollToBottom = false, restore
             messageArea.style.scrollBehavior = '';
         }, 0);
     }
-    globalThis.MouxiRequestDiagnostics?.timing('聊天渲染',performance.now()-perfStart);
+    globalThis.MouxiRequestDiagnostics?.timing?.('聊天渲染',performance.now()-perfStart);
 }
 
 function loadMoreMessages() {
@@ -3654,8 +3654,9 @@ const __uwuInFlightChatIds = new Set();
 const mouxiRetryHistoryCache=new Map();
 function mouxiRetryHistoryKey(chat,history){
     try{
+        if(history.some(m=>m.stickerData||m.parts?.some(p=>p.type==='image')))return null;
         const key=JSON.stringify([chat.id,chat.activeArchiveId,chat.bilingualModeEnabled,chat.statusPanel?.enabled,chat.statusPanel?.regexPattern,chat.statusPanel?.historyLimit,history]);
-        return key.length<=1000000?key:null;
+        return key.length<=250000?key:null;
     }catch{return null;}
 }
 
@@ -3737,7 +3738,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             historySlice=filterHistoryForAI(chat,historySlice);
         }
         mouxiRetryHistoryCache.delete(retryScope);
-        if(retryKey){try{const filtered=JSON.stringify(historySlice);if(filtered.length<=1000000)retryHistory=filtered;}catch{}}
+        if(retryKey){try{const filtered=JSON.stringify(historySlice);if(filtered.length<=250000)retryHistory=filtered;}catch{}}
         // 【新增】过滤掉不应进入上下文的消息（如思考过程、被撤回的消息标记等）
         historySlice = historySlice.filter(m => !m.isContextDisabled);
         
@@ -3782,7 +3783,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             try {
                 const memoryStart=performance.now();
                 preparedMemory = await memoryPrompt.prepare(chat, historySlice, systemPrompt);
-                globalThis.MouxiRequestDiagnostics?.timing('长期记忆检索',performance.now()-memoryStart);
+                globalThis.MouxiRequestDiagnostics?.timing?.('长期记忆检索',performance.now()-memoryStart);
                 systemPrompt += preparedMemory?.text ?? '';
             } catch (error) {
                 if (memorySettings.debug) console.warn('长期记忆检索失败', error);
@@ -4245,12 +4246,12 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             });
         } catch (error) { console.warn('请求诊断已跳过',error); }
         const serializedBody=JSON.stringify(requestBody);
-        globalThis.MouxiRequestDiagnostics?.timing('请求准备（含记忆）',performance.now()-preparationStart);
+        globalThis.MouxiRequestDiagnostics?.timing?.('请求准备（含记忆）',performance.now()-preparationStart);
         networkStart=performance.now();
         let response;
         try{response=await fetch(endpoint,{method:'POST',headers,body:serializedBody});}
         catch(error){failedHttp=true;throw error;}
-        globalThis.MouxiRequestDiagnostics?.timing('API响应头',performance.now()-networkStart);
+        globalThis.MouxiRequestDiagnostics?.timing?.('API响应头',performance.now()-networkStart);
         if (!response.ok) {
             failedHttp=[408,429,500,502,503,504].includes(response.status);
             const error = new Error(`API Error: ${response.status} ${await response.text()}`);
@@ -4319,7 +4320,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             return { apiError: classifyApiError(error) };
         }
     } finally {
-        if(networkStart!==undefined)globalThis.MouxiRequestDiagnostics?.timing('API到处理结束',performance.now()-networkStart);
+        if(networkStart!==undefined)globalThis.MouxiRequestDiagnostics?.timing?.('API到处理结束',performance.now()-networkStart);
         if (!usageFinished && usageReport) {
             try { window.MouxiRequestDiagnostics?.finish(usageReport,null,'未完成'); } catch {}
         }
@@ -7165,7 +7166,7 @@ async function saveComposerFields(chat,type,archiveId){
         console.warn('[Composer] field update failed, using compatible save',error);
         await saveSingleChatFast(chat,type);
     }finally{
-        globalThis.MouxiRequestDiagnostics?.timing('草稿保存', (globalThis.performance?.now()??0)-perfStart);
+        globalThis.MouxiRequestDiagnostics?.timing?.('草稿保存', (globalThis.performance?.now()??0)-perfStart);
     }
 }
 function chatViewAtBottom() {
@@ -7450,7 +7451,7 @@ async function sendMessage() {
     composerSaveTimers.delete(saveKey);
     const perfStart=globalThis.performance?.now()??0;
     await saveSingleChatFast(chat,chatType);
-    globalThis.MouxiRequestDiagnostics?.timing('消息保存',(globalThis.performance?.now()??0)-perfStart);
+    globalThis.MouxiRequestDiagnostics?.timing?.('消息保存',(globalThis.performance?.now()??0)-perfStart);
     renderChatList();
 }
 

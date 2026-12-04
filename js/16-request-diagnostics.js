@@ -155,12 +155,38 @@
         clear.type='button';clear.className='btn btn-secondary';
         clear.onclick=()=>{fallback=[];try{localStorage.removeItem(key)}catch{}render()};
     }
+    const timings=[];
+    let renderQueued=false;
+    function renderPerformance(){
+        const target=document.getElementById('mouxi-performance-body');
+        if(!target)return;
+        target.replaceChildren();
+        const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;target.append(el);return el;};
+        add('small','仅记录本次运行的本地耗时，不记录聊天内容；请求准备包含长期记忆，API到处理结束含生成及保存。');
+        if(!timings.length){add('p','暂时没有性能数据。');return;}
+        for(const name of new Set(timings.map(row=>row.name))){
+            const rows=timings.filter(row=>row.name===name),last=rows.at(-1);
+            add('div',name+'：最近 '+last.ms.toFixed(1)+' ms · 平均 '+(rows.reduce((n,row)=>n+row.ms,0)/rows.length).toFixed(1)+' ms');
+        }
+        const button=add('button','清除本次统计');button.type='button';button.className='btn btn-secondary';
+        button.onclick=()=>{timings.length=0;renderPerformance();};
+    }
+    function timing(name,ms){
+        if(!Number.isFinite(ms)||ms<0)return;
+        timings.push({name,ms});
+        if(timings.length>80)timings.shift();
+        if(!document.getElementById('mouxi-performance')?.open||renderQueued)return;
+        renderQueued=true;
+        requestAnimationFrame(()=>{renderQueued=false;renderPerformance();});
+    }
     function init(){
+        const perfPanel=document.getElementById('mouxi-performance');
+        perfPanel?.addEventListener('toggle',()=>{if(perfPanel.open)renderPerformance();});
         const panel=document.getElementById('mouxi-request-diagnostics');
         if(panel)panel.addEventListener('toggle',()=>{if(panel.open)render()});
         window.addEventListener('storage',e=>{if(e.key===key)render()});
         render();
     }
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
-    globalThis.MouxiRequestDiagnostics={begin,finish,payload,projectTheater};
+    globalThis.MouxiRequestDiagnostics={begin,finish,payload,projectTheater,timing};
 })();

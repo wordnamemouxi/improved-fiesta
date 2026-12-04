@@ -71,7 +71,7 @@
         const rows=[row,...read().filter(r=>r.id!==row.id)].sort((a,b)=>b.at-a.at).slice(0,12);
         fallback=rows;
         try { localStorage.setItem(key,JSON.stringify(rows)); } catch {}
-        render();
+        if (document.getElementById('mouxi-request-diagnostics')?.open) render();
     }
     function payload(body) {
         let total=0,images=0;

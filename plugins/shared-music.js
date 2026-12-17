@@ -1,6 +1,6 @@
 /**
  * 某昔专线 · 一起听音乐 & 歌词剪辑小米闹铃插件
- * v0.3.8 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
+ * v0.4.0 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
  *
  * 核心特性：
  * 1. 分角色独立开关、独立永久歌单（点红心常驻，永不清除）、独立听歌记忆、独立闹铃记录、独立距离（区县估距）。
@@ -338,6 +338,8 @@
                 enabled: true,
                 distance: DEFAULT_DISTANCE,
                 playlist: [],
+                charPlaylists: [],
+                activeCharPlaylistId: '',
                 listenedHistory: [],
                 alarmHistory: [],
                 memorySavedKeys: [],
@@ -350,6 +352,8 @@
         if (typeof cfg.enabled !== 'boolean') cfg.enabled = true;
         if (typeof cfg.distance !== 'string' || !cfg.distance.trim()) cfg.distance = DEFAULT_DISTANCE;
         if (!Array.isArray(cfg.playlist)) cfg.playlist = [];
+        if (!Array.isArray(cfg.charPlaylists)) cfg.charPlaylists = [];
+        if (typeof cfg.activeCharPlaylistId !== 'string') cfg.activeCharPlaylistId = '';
         if (!Array.isArray(cfg.listenedHistory)) cfg.listenedHistory = [];
         if (!Array.isArray(cfg.alarmHistory)) cfg.alarmHistory = [];
         if (!Array.isArray(cfg.memorySavedKeys)) cfg.memorySavedKeys = [];
@@ -363,6 +367,22 @@
         const tid = String(track.id || '');
         if (!tid) return !!track.permanent;
         return cfg.playlist.some(t => String(t.id) === tid);
+    }
+
+    function isInCharPlaylists(cfg, track) {
+        if (!cfg || !track || !Array.isArray(cfg.charPlaylists)) return false;
+        const tid = String(track.id || '');
+        if (!tid) return false;
+        return cfg.charPlaylists.some(pl => Array.isArray(pl?.tracks) && pl.tracks.some(t => String(t.id) === tid));
+    }
+
+    function getActiveQueue(cfg) {
+        if (!cfg) return [];
+        if (cfg.activeCharPlaylistId && Array.isArray(cfg.charPlaylists)) {
+            const pl = cfg.charPlaylists.find(p => String(p.id) === String(cfg.activeCharPlaylistId));
+            if (pl && Array.isArray(pl.tracks) && pl.tracks.length) return pl.tracks;
+        }
+        return Array.isArray(cfg.playlist) ? cfg.playlist : [];
     }
 
     // ==================== 本地独立 IndexedDB（音频 + 自定义背景/封面） ====================
@@ -837,7 +857,7 @@
                 return;
             }
             const cfg = getCharConfig(getActiveCharId());
-            if (cfg.playlist.length > 1) {
+            if (getActiveQueue(cfg).length > 1) {
                 stepPlaylistTrack(1);
             } else if (state.playMode === 'order' && audioEl) {
                 audioEl.currentTime = 0;
@@ -878,9 +898,10 @@
         audio.load();
         revokeCurrentAudioUrl();
         const permanent = isInPermanentPlaylist(cfg, track);
-        cfg.currentTrack = { ...track, permanent };
+        const keepForever = permanent || !!track.permanent || isInCharPlaylists(cfg, track);
+        cfg.currentTrack = { ...track, permanent: keepForever };
         cfg.sessionStatus = 'loading';
-        cfg.leaseExpiresAt = permanent ? 0 : Date.now() + LEASE_MS;
+        cfg.leaseExpiresAt = keepForever ? 0 : Date.now() + LEASE_MS;
         if (fromAi) state.miniHidden=false;
         await saveState();
 
@@ -939,8 +960,9 @@
         const audio = ensureAudio();
         const cfg = getCharConfig(getActiveCharId());
         if (!cfg.currentTrack) {
-            if (cfg.playlist.length) { void playTrack(cfg.playlist[0], { autoPlay: true }); return; }
-            showToast('先搜一首歌或上传本地音频吧');
+            const q = getActiveQueue(cfg);
+            if (q.length) { void playTrack(q[0], { autoPlay: true }); return; }
+            showToast('先搜一首歌、拉取角色歌单或上传本地音频吧');
             return;
         }
         if (cfg.sessionStatus==='loading') return showToast('正在加载，请稍候');
@@ -954,17 +976,18 @@
 
     function stepPlaylistTrack(delta) {
         const cfg = getCharConfig(getActiveCharId());
-        if (!cfg.playlist.length) return;
+        const queue = getActiveQueue(cfg);
+        if (!queue.length) return;
         const curId = String(cfg.currentTrack?.id || '');
-        if (state.playMode === 'shuffle' && cfg.playlist.length > 1) {
-            const others = cfg.playlist.filter(t => String(t.id) !== curId);
-            const pick = others[Math.floor(Math.random() * others.length)] || cfg.playlist[0];
+        if (state.playMode === 'shuffle' && queue.length > 1) {
+            const others = queue.filter(t => String(t.id) !== curId);
+            const pick = others[Math.floor(Math.random() * others.length)] || queue[0];
             void playTrack(pick, { autoPlay: true });
             return;
         }
-        const idx = cfg.playlist.findIndex(t => String(t.id) === curId);
-        const nextIdx = idx < 0 ? 0 : (idx + delta + cfg.playlist.length) % cfg.playlist.length;
-        void playTrack(cfg.playlist[nextIdx], { autoPlay: true });
+        const idx = queue.findIndex(t => String(t.id) === curId);
+        const nextIdx = idx < 0 ? 0 : (idx + delta + queue.length) % queue.length;
+        void playTrack(queue[nextIdx], { autoPlay: true });
     }
 
     function toggleCurrentPermanent() {
@@ -1117,6 +1140,171 @@
             return '';
         }
         return (await resp.json())?.choices?.[0]?.message?.content || '';
+    }
+
+    // ==================== 角色专属歌单（副 API 一次拉取 + 顺手补距离） ====================
+
+    let charPlaylistPulling = false;
+
+    function parseCharPlaylistJson(raw) {
+        const text = String(raw || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+        const start = text.indexOf('{');
+        const end = text.lastIndexOf('}');
+        if (start < 0 || end <= start) return null;
+        try {
+            const obj = JSON.parse(text.slice(start, end + 1));
+            if (!obj || !Array.isArray(obj.songs)) return null;
+            return obj;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async function searchSingleTrackQuick(title, artist) {
+        const cleanTitle = String(title || '').replace(/[《》]/g, '').trim();
+        const cleanArtist = String(artist || '').replace(/[《》]/g, '').trim();
+        if (!cleanTitle) return null;
+        const norm = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+        const nTitle = norm(cleanTitle), nArtist = norm(cleanArtist);
+        if (!nTitle) return null;
+        const q = [cleanTitle, cleanArtist.replace(/&/g, ' ')].join(' ').replace(/\s+/g, ' ').trim();
+        try {
+            const res = await apiFetch('/api/music/search?q=' + encodeURIComponent(q) + '&limit=4', {
+                signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined
+            });
+            const list = Array.isArray(res?.songs) ? res.songs.slice() : [];
+            if (!list.length) return null;
+            const rank = t => (norm(t.name) === nTitle ? 10 : (norm(t.name).includes(nTitle) ? 4 : 0))
+                + (nArtist && norm(t.artists).includes(nArtist) ? 8 : 0);
+            list.sort((a, b) => rank(b) - rank(a));
+            return { ...list[0], source: 'netease', permanent: true };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function applyDistanceFromPlaylistLocation(charId, loc) {
+        if (!loc || typeof loc !== 'object') return false;
+        const ch = getCharObj(charId);
+        const cfg = getCharConfig(charId);
+        let updated = false;
+        if (loc.myArea && typeof loc.myArea === 'string') {
+            const label = areaLabel(loc.myArea.trim());
+            if (label) { cfg.myArea = label; cfg.myAreaCleared = false; updated = true; }
+        }
+        if (loc.theirArea && typeof loc.theirArea === 'string') {
+            const label = areaLabel(loc.theirArea.trim());
+            if (label) { cfg.theirArea = label; cfg.theirAreaCleared = false; updated = true; }
+        }
+        const kmRaw = String(loc.estimatedKm ?? '').replace(/^约/, '').replace(/(?:km|公里)$/i, '').trim();
+        if (/^\d{1,5}(?:\.\d+)?$/.test(kmRaw)) {
+            const km = Number(kmRaw);
+            if (km > 0 && km <= 20040) { cfg.estimatedKm = km; updated = true; }
+        }
+        if (updated) {
+            cfg.areaChecked = true;
+            cfg.areaKmChecked = true;
+            cfg.areaUnknown = false;
+            if (getActiveCharId() === String(charId)) {
+                const dist = document.getElementById('mm-dist-btn');
+                if (dist) dist.textContent = estimateDistanceForChar(charId);
+                const label = document.getElementById('mm-location-summary');
+                if (label) label.textContent = areaSummary(ch, cfg);
+            }
+        }
+        return updated;
+    }
+
+    async function generateCharPlaylistWithAi(charId, { theme = '', count = 20, onProgress = null } = {}) {
+        if (charPlaylistPulling) {
+            showToast('正在拉取角色歌单，请稍候…');
+            return null;
+        }
+        if (!cleanBaseUrl(state.serverUrl) || !state.token) {
+            showToast('请先在设置中填写音乐后台地址和访问口令');
+            return null;
+        }
+        const safeCount = Math.max(5, Math.min(30, Math.floor(Number(count) || 20)));
+        const cfg = getCharConfig(charId);
+        const needDistance = estimateDistanceForChar(charId) === DEFAULT_DISTANCE;
+        const existingTitles = cfg.charPlaylists.map(p => p.title).filter(Boolean).slice(0, 10);
+        const existingSongs = cfg.charPlaylists.flatMap(p => (p.tracks || []).map(t => t.name)).slice(0, 40);
+
+        charPlaylistPulling = true;
+        try {
+            if (typeof onProgress === 'function') onProgress('正在通过副 API 请角色挑选歌单…');
+            const locSchema = needDistance
+                ? ',"location":{"myArea":"用户所在城市或区(未知留空)","theirArea":"角色所在城市或区(未知留空)","estimatedKm":两人估算距离数字km}'
+                : '';
+            const locHint = needDistance
+                ? '\n- 当前距离尚未填写，请同时根据人设与近期聊天估算两人位置和距离（km纯数字；同城未写具体区或未提具体地点也合理猜测一个数字），填入 location 字段。'
+                : '';
+            const instruction = [
+                `请你以角色的身份，为和用户「一起听」挑选一张符合你人设、音乐品味和两人氛围的专属歌单，共 ${safeCount} 首（严格不超过 30 首）。`,
+                '- 每首歌必须是真实存在、能在网易云音乐搜到的具体歌名和歌手，不要编造不存在的歌。',
+                existingTitles.length ? `- 已有歌单名：${existingTitles.join('、')}，请起一个不重复的新歌单名并尽量挑选不同的歌。` : '',
+                existingSongs.length ? `- 尽量避开已收过的歌：${existingSongs.slice(0, 20).join('、')}。` : '',
+                locHint,
+                `- 只输出严格 JSON，不要输出任何解释或代码块标记：{"title":"歌单名(12字内)","description":"角色写的一句推荐语(30字内)","songs":[{"name":"真实歌名","artist":"歌手"}]${locSchema}}`
+            ].filter(Boolean).join('\n');
+
+            const userPayload = theme.trim()
+                ? `请为我挑一张「${theme.trim()}」主题的一起听歌单，${safeCount} 首左右。`
+                : `请按你的人设和我们最近的氛围，挑一张你想和我一起听的歌单，${safeCount} 首左右。`;
+
+            const messages = buildMainChatAlignedMessages(charId, instruction, userPayload);
+            const raw = await callMusicOrMainAi(messages, 1800);
+            const parsed = parseCharPlaylistJson(raw);
+            if (!parsed || !parsed.songs.length) {
+                showToast('副 API 未返回有效歌单 JSON，请重试或检查独立 API 设置');
+                return null;
+            }
+
+            let distanceUpdated = false;
+            if (needDistance && parsed.location) {
+                distanceUpdated = applyDistanceFromPlaylistLocation(charId, parsed.location);
+            }
+
+            const candidates = parsed.songs.slice(0, 30);
+            const matched = [];
+            const seenIds = new Set();
+            let done = 0;
+            const BATCH = 3;
+            for (let i = 0; i < candidates.length; i += BATCH) {
+                const slice = candidates.slice(i, i + BATCH);
+                const results = await Promise.all(slice.map(s => searchSingleTrackQuick(s?.name || s?.title, s?.artist || s?.singer || '')));
+                for (const tr of results) {
+                    done++;
+                    if (tr && tr.id && !seenIds.has(String(tr.id))) {
+                        seenIds.add(String(tr.id));
+                        matched.push(tr);
+                    }
+                }
+                if (typeof onProgress === 'function') {
+                    onProgress(`正在匹配网易云曲库 ${Math.min(done, candidates.length)}/${candidates.length}（已找到 ${matched.length} 首）…`);
+                }
+            }
+
+            if (!matched.length) {
+                showToast('歌单里的歌都未在网易云匹配到，请检查音乐后台或重试');
+                return null;
+            }
+
+            const newPl = {
+                id: 'cpl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                title: String(parsed.title || theme.trim() || '一起听歌单').trim().slice(0, 24),
+                description: String(parsed.description || '').trim().slice(0, 60),
+                createdAt: Date.now(),
+                tracks: matched
+            };
+            cfg.charPlaylists.unshift(newPl);
+            await saveState();
+            const distSuffix = distanceUpdated ? '，并已顺手补全距离' : '';
+            showToast(`已存入角色歌单《${newPl.title}》（${matched.length} 首）${distSuffix}`);
+            return newPl;
+        } finally {
+            charPlaylistPulling = false;
+        }
     }
 
     // ==================== 副歌识别 & 小米闹铃联动 ====================
@@ -1921,35 +2109,187 @@
         scr.querySelector('#mm-sheet-mask').addEventListener('click', (e) => { if (e.target.id === 'mm-sheet-mask') closeSheet(); });
     }
 
-    function openPlaylistSheet() {
+    function openPlaylistSheet(tab = 'permanent', expandedPlId = null) {
         const charId = getActiveCharId();
         const cfg = getCharConfig(charId);
         const charName = getCharObj(charId)?.remarkName || getCharObj(charId)?.realName || '角色';
-        const rows = cfg.playlist.map(t => `
-            <div class="mm-row" data-play-id="${esc(t.id)}">
-                <div style="flex:1;min-width:0;cursor:pointer;">
-                    <div style="font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.name)}</div>
-                    <div style="font-size:11px;color:rgba(255,255,255,0.5);">${esc(t.artists || '')}</div>
-                </div>
-                <button type="button" class="mm-sheet-btn" data-rm-id="${esc(t.id)}">移出</button>
+        const activeTab = tab === 'char' ? 'char' : 'permanent';
+
+        const tabBar = `
+            <div style="display:flex;gap:8px;margin-bottom:12px;">
+                <button type="button" class="mm-sheet-btn ${activeTab === 'permanent' ? 'solid' : ''}" data-pl-tab="permanent" style="flex:1;">常驻歌单 (${cfg.playlist.length})</button>
+                <button type="button" class="mm-sheet-btn ${activeTab === 'char' ? 'solid' : ''}" data-pl-tab="char" style="flex:1;">${esc(charName)}的歌单 (${cfg.charPlaylists.length})</button>
             </div>
-        `).join('') || '<div style="font-size:12px;color:rgba(255,255,255,0.5);padding:12px 0;">常驻歌单为空，点左侧红心或上传本地音频即可常驻</div>';
+        `;
+
+        if (activeTab === 'permanent') {
+            const rows = cfg.playlist.map(t => `
+                <div class="mm-row" data-play-id="${esc(t.id)}">
+                    <div style="flex:1;min-width:0;cursor:pointer;">
+                        <div style="font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.name)}</div>
+                        <div style="font-size:11px;color:rgba(255,255,255,0.5);">${esc(t.artists || '')}</div>
+                    </div>
+                    <button type="button" class="mm-sheet-btn" data-rm-id="${esc(t.id)}">移出</button>
+                </div>
+            `).join('') || '<div style="font-size:12px;color:rgba(255,255,255,0.5);padding:12px 0;">常驻歌单为空，点左侧红心或上传本地音频即可常驻</div>';
+
+            openSheetHtml(`
+                <div class="mm-sheet-hdr"><b>歌单</b><button type="button" class="mm-sheet-btn solid" id="mm-up-btn">+ 本地上传</button></div>
+                ${tabBar}
+                <div>${rows}</div>
+            `, (b) => {
+                b.querySelector('#mm-up-btn').addEventListener('click', () => {
+                    closeSheet();
+                    document.getElementById('mm-file-audio')?.click();
+                });
+                b.addEventListener('click', (e) => {
+                    const tb = e.target.closest('[data-pl-tab]');
+                    if (tb) { openPlaylistSheet(tb.dataset.plTab); return; }
+                    const rm = e.target.closest('[data-rm-id]');
+                    if (rm) { void removeTrackFromPermanent(rm.dataset.rmId, charId).then(() => openPlaylistSheet('permanent')); return; }
+                    const row = e.target.closest('[data-play-id]');
+                    if (row) {
+                        const tr = cfg.playlist.find(x => String(x.id) === row.dataset.playId);
+                        if (tr) {
+                            cfg.activeCharPlaylistId = '';
+                            void saveState();
+                            closeSheet();
+                            void playTrack(tr, { charId, autoPlay: true });
+                        }
+                    }
+                });
+            });
+            return;
+        }
+
+        // Tab 2: 角色专属常驻歌单（可多张，与常驻歌单隔离）
+        const cards = cfg.charPlaylists.map(pl => {
+            const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+            const isOpen = String(expandedPlId) === String(pl.id);
+            const isPlayingThis = String(cfg.activeCharPlaylistId) === String(pl.id);
+            const trackRows = isOpen ? `
+                <div style="margin-top:8px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+                    ${tracks.map((t, idx) => `
+                        <div class="mm-row" data-cpl-play="${esc(pl.id)}" data-track-id="${esc(t.id)}" style="padding:6px 0;">
+                            <div style="flex:1;min-width:0;cursor:pointer;">
+                                <div style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${idx + 1}. ${esc(t.name)}</div>
+                                <div style="font-size:11px;color:rgba(255,255,255,0.5);">${esc(t.artists || '')}</div>
+                            </div>
+                            <button type="button" class="mm-sheet-btn" data-cpl-rm-track="${esc(pl.id)}" data-track-id="${esc(t.id)}">移出</button>
+                        </div>
+                    `).join('') || '<div style="font-size:12px;color:rgba(255,255,255,0.45);padding:6px 0;">歌单已空</div>'}
+                </div>
+            ` : '';
+            return `
+                <div style="background:rgba(255,255,255,0.05);border:1px solid ${isPlayingThis ? 'rgba(255,255,255,0.32)' : 'rgba(255,255,255,0.08)'};border-radius:12px;padding:10px 12px;margin-bottom:10px;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <div style="flex:1;min-width:0;cursor:pointer;" data-cpl-toggle="${esc(pl.id)}">
+                            <div style="font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pl.title)} <span style="font-size:11px;font-weight:400;opacity:.6;">(${tracks.length}首)</span></div>
+                            ${pl.description ? `<div style="font-size:11.5px;color:rgba(255,255,255,0.6);margin-top:2px;">${esc(pl.description)}</div>` : ''}
+                        </div>
+                        <button type="button" class="mm-sheet-btn solid" data-cpl-playall="${esc(pl.id)}">播放</button>
+                        <button type="button" class="mm-sheet-btn" data-cpl-toggle="${esc(pl.id)}">${isOpen ? '收起' : '展开'}</button>
+                        <button type="button" class="mm-sheet-btn" data-cpl-del="${esc(pl.id)}">删</button>
+                    </div>
+                    ${trackRows}
+                </div>
+            `;
+        }).join('') || '<div style="font-size:12px;color:rgba(255,255,255,0.5);padding:12px 0;">还没有角色专属歌单，点上方按钮用副 API 一次性拉取并常驻保存（可拉多张）。</div>';
 
         openSheetHtml(`
-            <div class="mm-sheet-hdr"><b>${esc(charName)}的常驻歌单（${cfg.playlist.length}）</b><button type="button" class="mm-sheet-btn solid" id="mm-up-btn">+ 本地上传</button></div>
-            <div>${rows}</div>
+            <div class="mm-sheet-hdr"><b>歌单</b><button type="button" class="mm-sheet-btn" id="mm-cpl-close">关闭</button></div>
+            ${tabBar}
+            <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:10px;margin-bottom:12px;">
+                <div style="display:flex;gap:6px;align-items:center;">
+                    <input type="text" class="mm-input" id="mm-cpl-theme" style="margin-top:0;flex:1;" placeholder="主题可选（留空由${esc(charName)}决定）" />
+                    <select id="mm-cpl-count" style="height:34px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.08);color:#fff;padding:0 6px;font-size:12px;">
+                        <option value="15" style="color:#111;">15首</option>
+                        <option value="20" selected style="color:#111;">20首</option>
+                        <option value="25" style="color:#111;">25首</option>
+                        <option value="30" style="color:#111;">30首</option>
+                    </select>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;">
+                    <span id="mm-cpl-status" style="font-size:11.5px;color:rgba(255,255,255,0.62);flex:1;">${estimateDistanceForChar(charId) === DEFAULT_DISTANCE ? '将用副 API 拉取，并顺手补全距离' : '将用副 API 一次性拉取并常驻保存'}</span>
+                    <button type="button" class="mm-sheet-btn solid" id="mm-cpl-pull" ${charPlaylistPulling ? 'disabled' : ''}>${charPlaylistPulling ? '拉取中…' : '+ 拉取新歌单'}</button>
+                </div>
+            </div>
+            <div>${cards}</div>
         `, (b) => {
-            b.querySelector('#mm-up-btn').addEventListener('click', () => {
-                closeSheet();
-                document.getElementById('mm-file-audio')?.click();
+            b.querySelector('#mm-cpl-close')?.addEventListener('click', closeSheet);
+            b.querySelector('#mm-cpl-pull')?.addEventListener('click', async () => {
+                const btn = b.querySelector('#mm-cpl-pull');
+                const st = b.querySelector('#mm-cpl-status');
+                const theme = b.querySelector('#mm-cpl-theme')?.value || '';
+                const count = Number(b.querySelector('#mm-cpl-count')?.value || 20);
+                if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
+                const created = await generateCharPlaylistWithAi(charId, {
+                    theme,
+                    count,
+                    onProgress: (txt) => { if (st) st.textContent = txt; }
+                });
+                if (created && document.getElementById('mm-sheet-mask')?.classList.contains('open')) openPlaylistSheet('char', created.id);
+                else if (btn) { btn.disabled = false; btn.textContent = '+ 拉取新歌单'; }
             });
             b.addEventListener('click', (e) => {
-                const rm = e.target.closest('[data-rm-id]');
-                if (rm) { void removeTrackFromPermanent(rm.dataset.rmId, charId).then(openPlaylistSheet); return; }
-                const row = e.target.closest('[data-play-id]');
-                if (row) {
-                    const tr = cfg.playlist.find(x => String(x.id) === row.dataset.playId);
-                    if (tr) { closeSheet(); void playTrack(tr, { charId, autoPlay: true }); }
+                const tb = e.target.closest('[data-pl-tab]');
+                if (tb) { openPlaylistSheet(tb.dataset.plTab); return; }
+
+                const delBtn = e.target.closest('[data-cpl-del]');
+                if (delBtn) {
+                    const pid = delBtn.dataset.cplDel;
+                    cfg.charPlaylists = cfg.charPlaylists.filter(p => String(p.id) !== String(pid));
+                    if (String(cfg.activeCharPlaylistId) === String(pid)) cfg.activeCharPlaylistId = '';
+                    void saveState().then(() => openPlaylistSheet('char'));
+                    return;
+                }
+
+                const rmTrack = e.target.closest('[data-cpl-rm-track]');
+                if (rmTrack) {
+                    const pid = rmTrack.dataset.cplRmTrack;
+                    const tid = rmTrack.dataset.trackId;
+                    const pl = cfg.charPlaylists.find(p => String(p.id) === String(pid));
+                    if (pl && Array.isArray(pl.tracks)) {
+                        pl.tracks = pl.tracks.filter(t => String(t.id) !== String(tid));
+                        void saveState().then(() => openPlaylistSheet('char', pid));
+                    }
+                    return;
+                }
+
+                const playAll = e.target.closest('[data-cpl-playall]');
+                if (playAll) {
+                    const pid = playAll.dataset.cplPlayall;
+                    const pl = cfg.charPlaylists.find(p => String(p.id) === String(pid));
+                    if (pl && pl.tracks?.length) {
+                        cfg.activeCharPlaylistId = pl.id;
+                        void saveState();
+                        closeSheet();
+                        void playTrack(pl.tracks[0], { charId, autoPlay: true });
+                    } else {
+                        showToast('这张歌单里没有歌曲');
+                    }
+                    return;
+                }
+
+                const playRow = e.target.closest('[data-cpl-play]');
+                if (playRow) {
+                    const pid = playRow.dataset.cplPlay;
+                    const tid = playRow.dataset.trackId;
+                    const pl = cfg.charPlaylists.find(p => String(p.id) === String(pid));
+                    const tr = pl?.tracks?.find(t => String(t.id) === String(tid));
+                    if (pl && tr) {
+                        cfg.activeCharPlaylistId = pl.id;
+                        void saveState();
+                        closeSheet();
+                        void playTrack(tr, { charId, autoPlay: true });
+                    }
+                    return;
+                }
+
+                const toggle = e.target.closest('[data-cpl-toggle]');
+                if (toggle) {
+                    const pid = toggle.dataset.cplToggle;
+                    openPlaylistSheet('char', String(expandedPlId) === String(pid) ? null : pid);
                 }
             });
         });
@@ -2010,7 +2350,7 @@
         const cfg = getCharConfig(charId);
         const ch = getCharObj(charId);
         openSheetHtml(`
-            <div class="mm-sheet-hdr"><b>设置 <span style="font-size:11px;font-weight:400;opacity:.55;">v0.3.8</span></b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
+            <div class="mm-sheet-hdr"><b>设置 <span style="font-size:11px;font-weight:400;opacity:.55;">v0.4.0</span></b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
             <div class="mm-row"><span>当前角色</span><b>${esc(ch?.remarkName || ch?.realName || charId)}</b></div>
             <div id="mm-location-summary" style="font-size:13px;line-height:1.7">${esc(areaSummary(ch,cfg))}</div>
             <div style="font-size:12px;opacity:.7">根据人设和聊天自动估算，位置变化时更新，不使用手机定位。</div>

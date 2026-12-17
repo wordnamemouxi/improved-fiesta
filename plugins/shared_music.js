@@ -1,6 +1,6 @@
 /**
  * 某昔专线 · 一起听音乐 & 歌词剪辑小米闹铃插件
- * v0.3.6 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
+ * v0.3.7 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
  *
  * 核心特性：
  * 1. 分角色独立开关、独立永久歌单（点红心常驻，永不清除）、独立听歌记忆、独立闹铃记录、独立距离（区县估距）。
@@ -1357,7 +1357,15 @@
 
         const histLine = listenedText ? `\n曾一起听过：${listenedText}。` : '';
         const alarmLine = alarmsText ? `\n已提交的闹铃请求：${alarmsText}。` : '';
-        const ruleLine = '\n触发规则：只要用户提到想听某首歌、点歌、切歌、一起听，或你自己想放歌给对方听，就在回复末尾另起一行附上隐藏指令 [MUSIC_PLAY:真实歌名|歌手]（歌手未知可省略），系统会自动隐藏该指令并加入歌单播放；无关普通聊天则不输出。正文不要念出指令，未播放前勿假称已响起。仅用户明确要求设音乐闹钟时附 [MUSIC_ALARM:歌名|HH:MM|备注|起始秒-结束秒]。';
+        const ruleLine = [
+            '',
+            '点歌指令格式（系统会自动隐藏并加入歌单播放，用户看不到）：',
+            '- 只要聊天里提到想听某首歌、点歌、切歌、一起听，或你想放歌给对方听，就在整条回复最末尾单独另起一行输出指令；普通无关聊天不要输出。',
+            '- 严格格式：[MUSIC_PLAY:真实歌名|歌手]（歌手未知时写 [MUSIC_PLAY:真实歌名]），不要加《》书名号，每次最多一条。',
+            '- 正确示例：[MUSIC_PLAY:晴天|周杰伦] 或 [MUSIC_PLAY:夜曲]',
+            '- 正文里不要念出指令字样，也不要在播放前假称音乐已经响了。',
+            '- 仅当用户明确要求设音乐闹钟时，另起一行附 [MUSIC_ALARM:真实歌名|HH:MM|备注|起始秒-结束秒]（示例：[MUSIC_ALARM:晴天|07:30|起床|65-95]）。'
+        ].join('\n');
         lastPromptInjected.set(charId, Date.now());
         return `<music_context>\n${statusLine}${histLine}${alarmLine}${ruleLine}\n</music_context>`;
     }
@@ -2005,7 +2013,7 @@
         const cfg = getCharConfig(charId);
         const ch = getCharObj(charId);
         openSheetHtml(`
-            <div class="mm-sheet-hdr"><b>设置</b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
+            <div class="mm-sheet-hdr"><b>设置 <span style="font-size:11px;font-weight:400;opacity:.55;">v0.3.7</span></b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
             <div class="mm-row"><span>当前角色</span><b>${esc(ch?.remarkName || ch?.realName || charId)}</b></div>
             <div id="mm-location-summary" style="font-size:13px;line-height:1.7">${esc(areaSummary(ch,cfg))}</div>
             <div style="font-size:12px;opacity:.7">根据人设和聊天自动估算，位置变化时更新，不使用手机定位。</div>

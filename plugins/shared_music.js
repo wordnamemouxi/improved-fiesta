@@ -1,6 +1,6 @@
 /**
  * 某昔专线 · 一起听音乐 & 歌词剪辑小米闹铃插件
- * v0.3.5 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
+ * v0.3.6 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
  *
  * 核心特性：
  * 1. 分角色独立开关、独立永久歌单（点红心常驻，永不清除）、独立听歌记忆、独立闹铃记录、独立距离（区县估距）。
@@ -982,7 +982,7 @@
             cfg.playlist.unshift(item);
             cfg.currentTrack = item;
             cfg.leaseExpiresAt = 0;
-            showToast('已点亮红心，加入常驻歌单');
+            showToast(`《${item.name}》已加入歌单`);
         }
         void saveState();
         renderPlayerScreen();
@@ -1357,7 +1357,8 @@
 
         const histLine = listenedText ? `\n曾一起听过：${listenedText}。` : '';
         const alarmLine = alarmsText ? `\n已提交的闹铃请求：${alarmsText}。` : '';
-        const ruleLine = '\n普通聊天不点歌。决定放歌时，正常台词后必须另起一行输出隐藏指令 [MUSIC_PLAY:真实歌名|歌手]，歌手未知可省略。只发一次，放在思考、卡片和角色消息外，不把指令说出口，未确认前勿称已播放。音乐闹钟仅明确要求时用 [MUSIC_ALARM:歌名|HH:MM|备注|起始秒-结束秒]。';
+        const ruleLine = '\n触发规则：只要用户提到想听某首歌、点歌、切歌、一起听，或你自己想放歌给对方听，就在回复末尾另起一行附上隐藏指令 [MUSIC_PLAY:真实歌名|歌手]（歌手未知可省略），系统会自动隐藏该指令并加入歌单播放；无关普通聊天则不输出。正文不要念出指令，未播放前勿假称已响起。仅用户明确要求设音乐闹钟时附 [MUSIC_ALARM:歌名|HH:MM|备注|起始秒-结束秒]。';
+        lastPromptInjected.set(charId, Date.now());
         return `<music_context>\n${statusLine}${histLine}${alarmLine}${ruleLine}\n</music_context>`;
     }
 
@@ -1376,6 +1377,7 @@
 
     // Debug-only, per reply. Do not put actions into chat.history or future model requests.
     const musicTraces = new Map();
+    const lastPromptInjected = new Map();
     let lookupSerial = 0;
     function debugOn() { return typeof isDebugMode !== 'undefined' && isDebugMode; }
     function showTrace(el, trace) {
@@ -1427,7 +1429,7 @@
     // Recover only a named song with an explicit, present-tense playback cue.
     function recoverSong(text) {
         const speech=text.replace(/<CARD>[\s\S]*?<\/CARD>/gi,'');
-        if (!/(快听听响了没|听到(?:声音|歌|音乐)了?吗|现在给你放|我给你放一首|正在(?:为你|给你)?播[放]?|已经放上了|给你播放|我来放一首|现在就放|我放给你听)/.test(speech)
+        if (!/(快听听响了没|听到(?:声音|歌|音乐)了?吗|现在给你放|我给你放一首|正在(?:为你|给你)?播[放]?|已经放上了|给你播放|我来放一首|现在就放|我放给你听|放一首《|给你放《|一起听《|点一首《|播一首《)/.test(speech)
             || /(?:不放|没放|不要放|别放|下次|改天|待会|等会|如果|想不想|要不要)/.test(speech)) return '';
         const titles=new Set();
         for(const m of text.matchAll(/《([^《》\r\n]{1,68})》|(?:这首|放一首|正在播放|这首歌是)\s*([A-Za-z0-9][A-Za-z0-9&'’ .-]{1,60})/g)) {
@@ -1457,6 +1459,7 @@
             }
             if (!track) {traceStep(trace,'未找到匹配歌曲');showToast('未找到歌曲，请在一起听中搜索');return;}
             traceStep(trace,'已匹配：'+track.name+' · '+(track.artists||'')+'，开始加载音频');
+            showToast(`《${track.name}》已加入歌单`);
             await playTrack(track,{charId,fromAi:true,trace});
         } catch(e) {
             const warning=musicFailure(e);
@@ -1479,7 +1482,18 @@
             const fallback=(!plays.length&&!alarms.length && state.keywordTriggerEnabled) ? recoverSong(seen) : '';
             const locationRequested=pendingAreas.has(charId);
             const missed=!plays.length && !alarms.length && !fallback && /(?:快听听响了没|我给你放一首|正在为你播放|已经放上了)/.test(seen);
-            if (!tags.length && !fallback && !missed && !locationRequested && !/MUSIC_(?:PLAY|ALARM|LOC)/i.test(rawContent)) return orig.call(this,rawContent,...rest);
+            const promptInjected = !!(lastPromptInjected.get(charId) && (Date.now() - lastPromptInjected.get(charId) < 180000));
+            if (promptInjected) lastPromptInjected.delete(charId);
+            if (!tags.length && !fallback && !missed && !locationRequested && !/MUSIC_(?:PLAY|ALARM|LOC)/i.test(rawContent)) {
+                if (promptInjected && debugOn() && type==='private' && String(chat?.id)===charId) {
+                    const prevLen = chat?.history?.length || 0;
+                    const t = { charId, lines: ['已注入 <music_context>，本轮模型未输出点歌指令'] };
+                    const res = orig.call(this, rawContent, ...rest);
+                    Promise.resolve(res).then(() => attachTrace(t, chat, prevLen), () => {});
+                    return res;
+                }
+                return orig.call(this,rawContent,...rest);
+            }
             const cfg=getCharConfig(charId);
             const trace={charId,lines:[]};
             const previous=chat?.history?.length||0;
@@ -1974,7 +1988,7 @@
                 const add = e.target.closest('[data-sr-add]');
                 if (add) {
                     const song = state.searchResults[Number(add.dataset.srAdd)];
-                    if (song) { void addTrackToPermanent({ ...song, source: 'netease' }).then(() => showToast('已加入常驻歌单')); }
+                    if (song) { void addTrackToPermanent({ ...song, source: 'netease' }).then(() => showToast(`《${song.name}》已加入歌单`)); }
                     return;
                 }
                 const row = e.target.closest('[data-sr-idx]');

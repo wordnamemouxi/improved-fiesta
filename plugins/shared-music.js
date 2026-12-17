@@ -15,10 +15,13 @@
     const LS_KEY = 'mouxi_shared_music_state';
     const DEFAULT_SERVER_URL = 'https://qty-atomic-encouraging-mistakes.trycloudflare.com';
     const LEASE_MS = 2 * 60 * 60 * 1000;
+    const DEFAULT_TRIGGER_KEYWORDS = '歌,曲,唱,哼,铃,一首,这首,那首,哪首,几首,想听,听点,听下,听听,放点,放一,播点,播一,一起听,音乐,旋律,副歌,歌词,高潮,前奏,伴奏,单曲,循环,专辑,歌手,翻唱,原唱,切歌,歌单,点歌,闹钟,闹铃,叫醒,赖床,耳机,外放,音响,钢琴,吉他,电台,白噪音,助眠,网易云,qq音乐,汽水,bgm,ost,live,mv,music,song,playlist';
 
     const state = {
         masterEnabled: true,
         idleHintEnabled: false,
+        keywordTriggerEnabled: true,
+        triggerKeywords: DEFAULT_TRIGGER_KEYWORDS,
         serverUrl: DEFAULT_SERVER_URL,
         token: '',
         activeTab: 'player', // player | search | config
@@ -86,6 +89,8 @@
         return {
             masterEnabled: !!state.masterEnabled,
             idleHintEnabled: !!state.idleHintEnabled,
+            keywordTriggerEnabled: state.keywordTriggerEnabled !== false,
+            triggerKeywords: String(state.triggerKeywords || DEFAULT_TRIGGER_KEYWORDS),
             serverUrl: cleanBaseUrl(state.serverUrl) || DEFAULT_SERVER_URL,
             token: String(state.token || '').trim(),
             playlist: Array.isArray(state.playlist) ? state.playlist.slice(0, 300) : [],
@@ -99,6 +104,8 @@
         if (!saved || typeof saved !== 'object') return;
         if (typeof saved.masterEnabled === 'boolean') state.masterEnabled = saved.masterEnabled;
         if (typeof saved.idleHintEnabled === 'boolean') state.idleHintEnabled = saved.idleHintEnabled;
+        if (typeof saved.keywordTriggerEnabled === 'boolean') state.keywordTriggerEnabled = saved.keywordTriggerEnabled;
+        if (typeof saved.triggerKeywords === 'string' && saved.triggerKeywords.trim()) state.triggerKeywords = saved.triggerKeywords.trim();
         if (typeof saved.serverUrl === 'string' && saved.serverUrl.trim()) state.serverUrl = cleanBaseUrl(saved.serverUrl);
         if (typeof saved.token === 'string') state.token = saved.token.trim();
         if (Array.isArray(saved.playlist)) state.playlist = saved.playlist;
@@ -654,16 +661,57 @@
         }
     }
 
-    function buildPromptHint() {
+    function parseTriggerKeywords(raw) {
+        return String(raw || DEFAULT_TRIGGER_KEYWORDS)
+            .split(/[,，、|\n\s]+/)
+            .map(s => s.trim().toLowerCase())
+            .filter(Boolean);
+    }
+
+    function collectRecentContextText(chat, historySlice) {
+        const chunks = [];
+        const list = [];
+        if (Array.isArray(historySlice) && historySlice.length) {
+            list.push(...historySlice.slice(-8));
+        }
+        if (chat && Array.isArray(chat.history) && chat.history.length) {
+            list.push(...chat.history.slice(-8));
+        }
+        const seen = new Set();
+        for (const msg of list) {
+            if (!msg || typeof msg !== 'object' || seen.has(msg)) continue;
+            seen.add(msg);
+            for (const field of ['content', 'thinking', 'reasoning', 'reasoning_content', 'text']) {
+                const v = msg[field];
+                if (typeof v === 'string' && v.trim()) chunks.push(v);
+            }
+            if (Array.isArray(msg.parts)) {
+                for (const part of msg.parts) {
+                    if (typeof part?.text === 'string' && part.text.trim()) chunks.push(part.text);
+                }
+            }
+        }
+        return chunks.join('\n').toLowerCase();
+    }
+
+    function hasMusicKeywordMatch(chat, historySlice) {
+        const keywords = parseTriggerKeywords(state.triggerKeywords);
+        if (!keywords.length) return false;
+        const text = collectRecentContextText(chat, historySlice);
+        if (!text) return false;
+        return keywords.some(kw => text.includes(kw));
+    }
+
+    function buildPromptHint(chat, historySlice) {
         if (!state.masterEnabled || !state.token || !cleanBaseUrl(state.serverUrl)) return '';
         const count = Array.isArray(state.playlist) ? state.playlist.length : 0;
         if (isActiveListening() && state.currentTrack) {
             const verb = state.sessionStatus === 'playing' ? '正一起听' : '一起听暂停';
             const artist = state.currentTrack.artists ? `-${state.currentTrack.artists}` : '';
-            return `\n[${verb}:《${state.currentTrack.name}》${artist},共享歌单${count}首;点歌用[MUSIC_PLAY:歌名],按歌词截副歌设闹铃用[MUSIC_ALARM:歌名|HH:MM|备注]]`;
+            return `<music_context>\n状态：${verb}《${state.currentTrack.name}》${artist}，共享歌单共${count}首。\n规则：此段仅作独立音乐参考，不要因此强行切歌或选歌，也不要影响人设与正常回复；仅在对方明确要求或对话确实需要时，才附加 [MUSIC_PLAY:歌名] 或 [MUSIC_ALARM:歌名|HH:MM|备注]。\n</music_context>`;
         }
-        if (state.idleHintEnabled) {
-            return `\n[共享歌单${count}首;需点歌用[MUSIC_PLAY:歌名],需按歌词截歌设闹铃用[MUSIC_ALARM:歌名|HH:MM|备注]]`;
+        if (state.idleHintEnabled || (state.keywordTriggerEnabled && hasMusicKeywordMatch(chat, historySlice))) {
+            return `<music_context>\n状态：当前未在播放，共享歌单共${count}首。\n规则：此段仅因对话偶然提及相关词而提供，仅供参考，不代表必须选歌、放歌或设闹铃；不要强行触发或打断正常聊天，仅在确实需要时才附加 [MUSIC_PLAY:歌名] 或 [MUSIC_ALARM:歌名|HH:MM|备注]。\n</music_context>`;
         }
         return '';
     }
@@ -674,8 +722,10 @@
         const orig = window.buildLivelyPostscript;
         window.buildLivelyPostscript = function (...args) {
             const base = orig.apply(this, args);
-            const hint = buildPromptHint();
-            return hint ? `${base || ''}${hint}` : base;
+            const hint = buildPromptHint(args[0], args[1]);
+            if (!hint) return base;
+            const trimmedBase = typeof base === 'string' ? base.trimEnd() : '';
+            return trimmedBase ? `${trimmedBase}\n\n${hint}` : hint;
         };
     }
 
@@ -1016,8 +1066,16 @@
                     <input type="text" class="mm-input" id="mm-cfg-url" placeholder="https://xxx.trycloudflare.com" value="${esc(state.serverUrl)}">
                     <input type="password" class="mm-input" id="mm-cfg-token" placeholder="粘贴 VPS 访问口令 (MUSIC_ACCESS_TOKEN)" value="${esc(state.token)}">
                     <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#333;">
+                        <input type="checkbox" id="mm-cfg-kw-enabled" ${state.keywordTriggerEnabled ? 'checked' : ''}>
+                        关键词宽松触发（用户输入或 AI 思维链/回复提到歌、音乐、闹铃等词时才注入提示词，平时 0 token）
+                    </label>
+                    <div class="mm-flex">
+                        <input type="text" class="mm-input" id="mm-cfg-keywords" placeholder="触发关键词（逗号分隔）" value="${esc(state.triggerKeywords || DEFAULT_TRIGGER_KEYWORDS)}" style="font-size:12px;flex:1;">
+                        <button type="button" class="mm-mini-btn" id="mm-cfg-kw-reset" style="flex-shrink:0;padding:7px 8px;">默认词</button>
+                    </div>
+                    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#57606a;">
                         <input type="checkbox" id="mm-cfg-idle" ${state.idleHintEnabled ? 'checked' : ''}>
-                        未听歌时也让 AI 知道共享歌单数量与点歌/剪闹铃语法（关闭后仅听歌时注入，平时完全 0 token）
+                        始终注入（每轮都告诉 AI 歌单数，不推荐，较费 token）
                     </label>
                     <div class="mm-flex">
                         <button type="button" class="mm-pill primary" id="mm-cfg-save" style="flex:1;padding:8px;">保存并测试连接</button>
@@ -1031,6 +1089,10 @@
                     <div style="margin-top:4px;"><strong>提示：</strong>Quick Tunnel 重启后如果更换了域名，直接改上面地址保存即可，歌单与聊天记录不会丢失。</div>
                 </div>
             `;
+            body.querySelector('#mm-cfg-kw-reset')?.addEventListener('click', () => {
+                const inp = body.querySelector('#mm-cfg-keywords');
+                if (inp) inp.value = DEFAULT_TRIGGER_KEYWORDS;
+            });
             body.querySelector('#mm-cfg-save')?.addEventListener('click', async () => {
                 const target = cleanBaseUrl(body.querySelector('#mm-cfg-url')?.value || '');
                 const token = (body.querySelector('#mm-cfg-token')?.value || '').trim();
@@ -1042,6 +1104,8 @@
                 }
                 state.serverUrl = target;
                 state.token = token;
+                state.keywordTriggerEnabled = !!body.querySelector('#mm-cfg-kw-enabled')?.checked;
+                state.triggerKeywords = (body.querySelector('#mm-cfg-keywords')?.value || '').trim() || DEFAULT_TRIGGER_KEYWORDS;
                 state.idleHintEnabled = !!body.querySelector('#mm-cfg-idle')?.checked;
                 await saveState();
                 try {
@@ -1212,6 +1276,7 @@
         parseChorusJson,
         clampChorusWindow,
         buildPromptHint,
+        hasMusicKeywordMatch,
         getState: () => ({ ...state, token: undefined }),
         loadState,
         saveState

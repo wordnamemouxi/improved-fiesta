@@ -1,6 +1,6 @@
 /**
  * 某昔专线 · 一起听音乐 & 歌词剪辑小米闹铃插件
- * v0.3.7 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
+ * v0.3.8 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
  *
  * 核心特性：
  * 1. 分角色独立开关、独立永久歌单（点红心常驻，永不清除）、独立听歌记忆、独立闹铃记录、独立距离（区县估距）。
@@ -1190,7 +1190,7 @@
             if (!r?.ok) throw new Error('铃声已保存，系统未接受闹钟请求，请手动设置');
             const { callbackId: ignored, timer, charId, ...record } = act;
             recordAlarmClip(charId, record);
-            showToast('闹钟请求已提交，请到系统时钟核对时间和铃声');
+            showToast(`已设置 ${String(act.hour).padStart(2, '0')}:${String(act.minute).padStart(2, '0')} 音乐闹铃《${act.songName}》`);
         } catch (e) { showToast(e.message || '闹钟请求失败'); }
     }
 
@@ -1522,10 +1522,7 @@
                 if (alarms.length && !isBackground && !document.hidden) {
                     const al = alarms[0];
                     void (async () => {
-                        const ok = typeof window.confirm === 'function'
-                            ? window.confirm(`角色想把《${al.query}》剪辑设为 ${String(al.hour).padStart(2, '0')}:${String(al.minute).padStart(2, '0')} 的闹铃（${al.label}），确认继续？`)
-                            : false;
-                        if (!ok) return;
+                        // 无感自动执行音乐剪辑闹铃，不弹确认框、不跳转界面
                         const track = await resolveTrackByQuery(al.query, charId);
                         if (!track) { showToast(`未找到歌曲《${al.query}》`); return; }
                         let win;
@@ -2013,7 +2010,7 @@
         const cfg = getCharConfig(charId);
         const ch = getCharObj(charId);
         openSheetHtml(`
-            <div class="mm-sheet-hdr"><b>设置 <span style="font-size:11px;font-weight:400;opacity:.55;">v0.3.7</span></b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
+            <div class="mm-sheet-hdr"><b>设置 <span style="font-size:11px;font-weight:400;opacity:.55;">v0.3.8</span></b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
             <div class="mm-row"><span>当前角色</span><b>${esc(ch?.remarkName || ch?.realName || charId)}</b></div>
             <div id="mm-location-summary" style="font-size:13px;line-height:1.7">${esc(areaSummary(ch,cfg))}</div>
             <div style="font-size:12px;opacity:.7">根据人设和聊天自动估算，位置变化时更新，不使用手机定位。</div>

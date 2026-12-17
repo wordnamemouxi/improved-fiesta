@@ -1012,7 +1012,10 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
         const htmlContent = message.parts[0].text;
         if (htmlContent.includes('<!DOCTYPE html>') || htmlContent.includes('<html')) {
             const processedHtml = processTemplate(htmlContent, chat);
-            bubbleElement.innerHTML = `<iframe srcdoc="${processedHtml.replace(/"/g, '"')}" style="width: 100%; min-width: 250px; height: 350px; border: none; background: white; border-radius: 10px;"></iframe>`;
+            const iframe = document.createElement('iframe');
+            iframe.setAttribute('sandbox', '');
+            iframe.srcdoc = processedHtml;
+            bubbleElement.appendChild(iframe);
         } else {
             const processedHtml = processTemplate(htmlContent, chat);
             bubbleElement.innerHTML = DOMPurify.sanitize(processedHtml, { ADD_TAGS: ['style'], ADD_ATTR: ['style'] });
@@ -6781,10 +6784,11 @@ function setupChatRoom() {
                 if (htmlContent.includes('<!DOCTYPE html>') || htmlContent.includes('<html') || htmlContent.includes('<style')) {
                     const iframe = document.createElement('iframe');
                     iframe.style.cssText = "width: 100%; height: 100%; min-height: 80vh; border: none; background: transparent; display: block;";
+                    iframe.setAttribute('sandbox', '');
                     iframe.srcdoc = processTemplate(htmlContent, char);
                     slideInner.appendChild(iframe);
                 } else {
-                    slideInner.innerHTML = processTemplate(htmlContent, char);
+                    slideInner.innerHTML = DOMPurify.sanitize(processTemplate(htmlContent, char));
                 }
             };
 

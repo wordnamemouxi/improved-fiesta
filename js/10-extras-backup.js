@@ -5318,7 +5318,8 @@ function initMoreMenu() {
         if (action === 'status-bar') {
             openStatusBarManager();
         } else if (action === 'calendar') {
-            showToast('日历功能开发中...');
+            if (window.SystemSchedulePlugin?.openScreen) window.SystemSchedulePlugin.openScreen();
+            else showToast('闹钟与日历模块未加载');
         } else if (action === 'star') {
             showToast('收藏功能开发中...');
         } else if (action === 'drawing-workshop') {

@@ -1244,6 +1244,162 @@ function setupStorageAnalysisScreen() {
 }
 
 // --- 导出逻辑 ---
+// === 独立插件数据统一备份/还原辅助（一起听音乐 / 闹钟与日历 / 语音设置） ===
+const PLUGIN_BACKUP_KEYS = {
+    sharedMusicLs: 'mouxi_shared_music_state',
+    sharedMusicDb: 'sharedMusicState',
+    systemScheduleLs: 'mouxi_system_schedule_v1',
+    systemScheduleDb: 'systemScheduleState',
+    voiceKeys: ['uwu_voice_tts_config', 'uwu_voice_input_config']
+};
+
+function isPlainPluginRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readPluginJsonFromLs(key) {
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw === null) return null;
+        const parsed = JSON.parse(raw);
+        return isPlainPluginRecord(parsed) ? parsed : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function stripSharedMusicSecrets(stateObj) {
+    if (!isPlainPluginRecord(stateObj)) return null;
+    const copy = JSON.parse(JSON.stringify(stateObj));
+    if (Object.prototype.hasOwnProperty.call(copy, 'token')) copy.token = '';
+    if (isPlainPluginRecord(copy.musicApi) && Object.prototype.hasOwnProperty.call(copy.musicApi, 'key')) {
+        copy.musicApi.key = '';
+    }
+    return copy;
+}
+
+function mergeSharedMusicPreservingSecrets(incoming, current) {
+    const next = JSON.parse(JSON.stringify(incoming));
+    if (!isPlainPluginRecord(current)) return next;
+    if ((!next.token || next.token === '[已移除凭证]') && typeof current.token === 'string' && current.token) {
+        next.token = current.token;
+    }
+    if (isPlainPluginRecord(current.musicApi)) {
+        if (!isPlainPluginRecord(next.musicApi)) next.musicApi = {};
+        if ((!next.musicApi.key || next.musicApi.key === '[已移除凭证]') && typeof current.musicApi.key === 'string' && current.musicApi.key) {
+            next.musicApi.key = current.musicApi.key;
+        }
+    }
+    return next;
+}
+
+function mergeVoiceConfigPreservingSecrets(incoming, current) {
+    const next = JSON.parse(JSON.stringify(incoming));
+    if (!isPlainPluginRecord(current)) return next;
+    const secretKeys = ['apiKey', 'key', 'token', 'accessToken', 'secret', 'secretKey'];
+    for (const sk of secretKeys) {
+        if ((!next[sk] || next[sk] === '[已移除凭证]') && typeof current[sk] === 'string' && current[sk]) {
+            next[sk] = current[sk];
+        }
+    }
+    return next;
+}
+
+async function collectPluginBackupData() {
+    let sharedMusic = readPluginJsonFromLs(PLUGIN_BACKUP_KEYS.sharedMusicLs);
+    if (!sharedMusic && typeof dexieDB !== 'undefined' && dexieDB.globalSettings) {
+        try {
+            const row = await dexieDB.globalSettings.get(PLUGIN_BACKUP_KEYS.sharedMusicDb);
+            if (isPlainPluginRecord(row?.value)) sharedMusic = JSON.parse(JSON.stringify(row.value));
+        } catch (e) {}
+    }
+
+    let systemSchedule = readPluginJsonFromLs(PLUGIN_BACKUP_KEYS.systemScheduleLs);
+    if (!systemSchedule && typeof dexieDB !== 'undefined' && dexieDB.globalSettings) {
+        try {
+            const row = await dexieDB.globalSettings.get(PLUGIN_BACKUP_KEYS.systemScheduleDb);
+            if (isPlainPluginRecord(row?.value)) systemSchedule = JSON.parse(JSON.stringify(row.value));
+        } catch (e) {}
+    }
+
+    const voiceSettings = {};
+    let hasVoice = false;
+    for (const key of PLUGIN_BACKUP_KEYS.voiceKeys) {
+        const cfg = readPluginJsonFromLs(key);
+        if (cfg) {
+            voiceSettings[key] = cfg;
+            hasVoice = true;
+        }
+    }
+
+    return {
+        sharedMusic: sharedMusic || null,
+        systemSchedule: systemSchedule || null,
+        voiceSettings: hasVoice ? voiceSettings : null
+    };
+}
+
+function normalizePluginBackupData(source) {
+    if (!isPlainPluginRecord(source)) return null;
+    const raw = isPlainPluginRecord(source.pluginData) ? source.pluginData : {};
+    const sharedMusic = isPlainPluginRecord(raw.sharedMusic) ? raw.sharedMusic
+        : (isPlainPluginRecord(source.sharedMusicState) ? source.sharedMusicState : null);
+    const systemSchedule = isPlainPluginRecord(raw.systemSchedule) ? raw.systemSchedule
+        : (isPlainPluginRecord(source.systemScheduleState) ? source.systemScheduleState : null);
+    const voiceSettings = isPlainPluginRecord(raw.voiceSettings) ? raw.voiceSettings : null;
+    if (!sharedMusic && !systemSchedule && !voiceSettings) return null;
+    return { sharedMusic, systemSchedule, voiceSettings };
+}
+
+function preparePluginGlobalSettingsRows(pluginData) {
+    if (!isPlainPluginRecord(pluginData)) return [];
+    const rows = [];
+    if (isPlainPluginRecord(pluginData.sharedMusic)) {
+        rows.push({
+            key: PLUGIN_BACKUP_KEYS.sharedMusicDb,
+            value: stripSharedMusicSecrets(pluginData.sharedMusic)
+        });
+    }
+    if (isPlainPluginRecord(pluginData.systemSchedule)) {
+        rows.push({
+            key: PLUGIN_BACKUP_KEYS.systemScheduleDb,
+            value: JSON.parse(JSON.stringify(pluginData.systemSchedule))
+        });
+    }
+    return rows;
+}
+
+async function applyPluginLocalStorage(pluginData, { preserveSecrets = false } = {}) {
+    if (!isPlainPluginRecord(pluginData)) return;
+    if (isPlainPluginRecord(pluginData.sharedMusic)) {
+        try {
+            const current = readPluginJsonFromLs(PLUGIN_BACKUP_KEYS.sharedMusicLs);
+            const next = preserveSecrets
+                ? mergeSharedMusicPreservingSecrets(pluginData.sharedMusic, current)
+                : JSON.parse(JSON.stringify(pluginData.sharedMusic));
+            localStorage.setItem(PLUGIN_BACKUP_KEYS.sharedMusicLs, JSON.stringify(next));
+        } catch (e) { console.warn('恢复一起听音乐 localStorage 失败:', e); }
+        try { await window.MouxiSharedMusic?.loadState?.(); } catch (e) {}
+    }
+    if (isPlainPluginRecord(pluginData.systemSchedule)) {
+        try {
+            localStorage.setItem(PLUGIN_BACKUP_KEYS.systemScheduleLs, JSON.stringify(pluginData.systemSchedule));
+        } catch (e) { console.warn('恢复闹钟与日历 localStorage 失败:', e); }
+        try { await window.MouxiSystemSchedule?.loadState?.(); } catch (e) {}
+    }
+    if (isPlainPluginRecord(pluginData.voiceSettings)) {
+        for (const key of PLUGIN_BACKUP_KEYS.voiceKeys) {
+            const cfg = pluginData.voiceSettings[key];
+            if (!isPlainPluginRecord(cfg)) continue;
+            try {
+                const current = readPluginJsonFromLs(key);
+                const next = preserveSecrets ? mergeVoiceConfigPreservingSecrets(cfg, current) : cfg;
+                localStorage.setItem(key, JSON.stringify(next));
+            } catch (e) { console.warn('恢复语音设置 localStorage 失败:', key, e); }
+        }
+    }
+}
+
 async function handleExport() {
     if (!Object.values(selectedModules).some(v => v)) {
         showToast('请至少选择一项要导出的数据');
@@ -1360,6 +1516,7 @@ async function handleExport() {
             settingsKeys.forEach(key => {
                 exportData.modules[key] = db[key];
             });
+            exportData.modules.pluginData = await collectPluginBackupData();
         }
 
         if (selectedModules.memory) {
@@ -1612,10 +1769,18 @@ async function handleImport(event) {
                 for (const group of db.groups) {
                     if (groupMemories?.prepared.has(group.id)) group.sharedMemory = groupMemories.prepared.get(group.id);
                 }
+                const importedPluginData = selectedModules.settings ? normalizePluginBackupData(mods) : null;
+                const pluginSettingRows = preparePluginGlobalSettingsRows(importedPluginData);
                 await dexieDB.transaction('rw', dexieDB.tables, async () => {
                     await saveData();
+                    if (pluginSettingRows.length && dexieDB.globalSettings) {
+                        await dexieDB.globalSettings.bulkPut(pluginSettingRows);
+                    }
                     if (memories) await memoryRepository.importAllBackups(memories.prepared);
                 });
+                if (importedPluginData) {
+                    await applyPluginLocalStorage(importedPluginData, { preserveSecrets: false });
+                }
             } catch (error) {
                 await loadData();
                 throw error;
@@ -3437,7 +3602,7 @@ const backupSnapshot = (() => {
         'passphrase', 'oauth', 'bearer', 'jwt', 'gitcredential', 'stunlockuuid', 'stunlockname', 'stunlocktime']);
     const transient = new Set(['tempcache', 'runtimecache', 'runtimecheckpoint']);
     const scopeNames = new Set(['apisettings', 'apipresets', 'workshopsettings', 'workshopllmpresets', 'readerllmpresets',
-        'memoryapi', 'memoryapisettings', 'secondaryapi', 'connection', 'authentication']);
+        'memoryapi', 'memoryapisettings', 'secondaryapi', 'musicapi', 'connection', 'authentication']);
     const connectionFields = new Set(['url', 'apiurl', 'baseurl', 'baseuri', 'endpoint', 'provider', 'apitype', 'model']);
     const secretField = (key, scoped) => {
         const name = normalize(key);
@@ -3509,6 +3674,44 @@ const backupSnapshot = (() => {
                 const next = localFull ? value : localFields(value, readVoiceConfig(key), { scoped:true, merge:true });
                 localStorage.setItem(key,JSON.stringify(next));
             }
+        }
+    });
+
+    // Shared music state (playlists, charPlaylists, distance, token, musicApi) lives in localStorage
+    // (loadState reads localStorage first). Register as structured adapter so cloud snapshots redact
+    // token/musicApi.key while local full backups preserve everything.
+    const readPluginAdapterJson = (lsKey, label) => {
+        const raw = localStorage.getItem(lsKey);
+        if (raw === null) return null;
+        const value = JSON.parse(raw);
+        if (!record(value)) throw new Error(label + '设置格式无效：' + lsKey);
+        return value;
+    };
+    register('shared-music', {
+        capture: () => readPluginAdapterJson(PLUGIN_BACKUP_KEYS.sharedMusicLs, '一起听音乐'),
+        validate: value => value === null || record(value),
+        apply: (value, { localFull = false } = {}) => {
+            if (value === null) {
+                if (localFull) localStorage.removeItem(PLUGIN_BACKUP_KEYS.sharedMusicLs);
+                return;
+            }
+            const next = localFull
+                ? value
+                : localFields(value, readPluginAdapterJson(PLUGIN_BACKUP_KEYS.sharedMusicLs, '一起听音乐'), { scoped: true, merge: true });
+            localStorage.setItem(PLUGIN_BACKUP_KEYS.sharedMusicLs, JSON.stringify(next));
+        }
+    });
+
+    // System schedule plugin (alarms, calendar events, ringtone prefs)
+    register('system-schedule', {
+        capture: () => readPluginAdapterJson(PLUGIN_BACKUP_KEYS.systemScheduleLs, '闹钟与日历'),
+        validate: value => value === null || record(value),
+        apply: (value, { localFull = false } = {}) => {
+            if (value === null) {
+                if (localFull) localStorage.removeItem(PLUGIN_BACKUP_KEYS.systemScheduleLs);
+                return;
+            }
+            localStorage.setItem(PLUGIN_BACKUP_KEYS.systemScheduleLs, JSON.stringify(value));
         }
     });
 
@@ -4937,6 +5140,7 @@ async function createFullBackupData({ includeMemory = false } = {}) {
     const voiceIds = [...voiceRecordingIds([...backupData.characters, ...backupData.groups])];
     const recordings = await dexieDB.voiceRecordings.bulkGet(voiceIds);
     backupData.voiceRecordings = await Promise.all(recordings.filter(Boolean).map(encodeVoiceRecording));
+    backupData.pluginData = await collectPluginBackupData();
     if (includeMemory) backupData.memoryBackups = await memoryRepository.exportAllBackups();
     else {
         for (const character of backupData.characters) {
@@ -5047,8 +5251,20 @@ async function importBackupData(data, { github = false } = {}) {
         if (!db.homeWidgetSettings) db.homeWidgetSettings = JSON.parse(JSON.stringify(defaultWidgetSettings));
 
 
+        const importedPluginData = normalizePluginBackupData(convertedData);
+        const pluginSettingRows = preparePluginGlobalSettingsRows(importedPluginData);
+
         showToast('正在写入新数据...');
         await dexieDB.transaction('rw', dexieDB.tables, async () => {
+            const preservedPluginRows = [];
+            if (!github && dexieDB.globalSettings) {
+                const preserveKeys = [PLUGIN_BACKUP_KEYS.sharedMusicDb, PLUGIN_BACKUP_KEYS.systemScheduleDb]
+                    .filter(k => !pluginSettingRows.some(r => r.key === k));
+                if (preserveKeys.length) {
+                    const existing = await dexieDB.globalSettings.bulkGet(preserveKeys);
+                    existing.filter(Boolean).forEach(row => preservedPluginRows.push(row));
+                }
+            }
             await Promise.all([
                 dexieDB.characters.clear(),
                 dexieDB.groups.clear(),
@@ -5059,9 +5275,13 @@ async function importBackupData(data, { github = false } = {}) {
             await saveData();
             if (github) {
                 const extras = Object.entries(convertedData)
-                    .filter(([key]) => !Object.hasOwn(db, key) && !key.startsWith('_') && key !== 'memoryBackups' && key !== 'voiceRecordings' && key !== 'theaterRecords')
+                    .filter(([key]) => !Object.hasOwn(db, key) && !key.startsWith('_') && key !== 'memoryBackups' && key !== 'voiceRecordings' && key !== 'theaterRecords' && key !== 'pluginData')
                     .map(([key, value]) => ({ key, value }));
                 if (extras.length) await dexieDB.globalSettings.bulkPut(extras);
+            }
+            const mergedPluginRows = [...preservedPluginRows, ...pluginSettingRows];
+            if (mergedPluginRows.length && dexieDB.globalSettings) {
+                await dexieDB.globalSettings.bulkPut(mergedPluginRows);
             }
             await memoryRepository.pruneDeletedCharacters();
             if (memories) await memoryRepository.importAllBackups(memories.prepared);
@@ -5069,6 +5289,9 @@ async function importBackupData(data, { github = false } = {}) {
             if (theaterRows) { await dexieDB.theaterRecords.clear(); await dexieDB.theaterRecords.bulkPut(theaterRows); }
             await window.MiniTheater.prune();
         });
+        if (importedPluginData) {
+            await applyPluginLocalStorage(importedPluginData, { preserveSecrets: Boolean(github) });
+        }
 
         const duration = Date.now() - startTime;
         const message = `导入完成 (耗时${duration}ms)`;

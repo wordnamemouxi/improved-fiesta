@@ -1,6 +1,6 @@
 /**
  * 某昔专线 · 一起听音乐 & 歌词剪辑小米闹铃插件
- * v0.3.2 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
+ * v0.3.3 — 暗色胶片风极简客户端 · 纠缠耳机线 · 写实黑胶唱臂 · 悬浮缩小 · 可选独立API · 长期记忆联动 · 纯懒加载隔离
  *
  * 核心特性：
  * 1. 分角色独立开关、独立永久歌单（点红心常驻，永不清除）、独立听歌记忆、独立闹铃记录、独立距离（区县估距）。
@@ -171,7 +171,7 @@
         const lat1 = toRad(a[0]);
         const lat2 = toRad(b[0]);
         const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-        return Math.round(6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h))));
+        return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
     }
 
     // 区县代表点，和风天气 LocationList v202506200 https://github.com/qwd/LocationList
@@ -194,19 +194,134 @@
         if (areas.length && new Set(areas.map(a=>a.city)).size===1) return areas.sort((a,b)=>b.name.length-a.name.length)[0];
         return {city,point:CITY_COORDS[city] || places[city]?.[city]};
     }
+    // Keep the two coarse locations in this character's local state. Never request GPS.
+    const pendingAreas = new Map();
+    function areaLabel(value, previous = '') {
+        const raw = String(value || '').trim();
+        if (!/^[\u3400-\u9fff·]{2,24}$/.test(raw) || /[路街巷栋室号楼]|小区|公寓|花园|酒店|医院|学校/.test(raw)) return '';
+        const prior = previous && locationOf(previous);
+        const parsed = locationOf(raw);
+        const city = prior?.city && !raw.includes(prior.city) && !cityNames.some(c=>raw.includes(c) && !raw.includes(c+'区')) &&
+            Object.keys(places[prior.city] || {}).some(n=>n!==prior.city && raw.includes(n)) ? prior.city : parsed.city;
+        if (!city) return '';
+        const district = Object.keys(places[city] || {}).filter(n=>n!==city && raw.includes(n)).sort((a,b)=>b.length-a.length)[0];
+        const remainder = raw.replace(city,'').replace(/^市/,'').replace(district || '', '').replace(/^(区|县|市|新区)$/,'');
+        if (remainder && !/^[\u3400-\u9fff]{2,8}省$/.test(remainder)) return '';
+        if (!raw.includes(city) && !district) return '';
+        return city + (district ? district + (raw.endsWith('县') && !district.endsWith('县') ? '县' : raw.endsWith('区') && !district.endsWith('区') ? '区' : '') : '');
+    }
+
+    function personaArea(text) {
+        const matches=[...String(text||'').matchAll(/(?:目前住在|现居住?在?|住在|居住地|所在地|常住地?|当前城市|所在城市|位置)\s*[:：]?\s*([\u3400-\u9fff]{2,20})/g)];
+        const match=matches.at(-1);
+        if (!match) return '';
+        const a=locationOf(match[1]);
+        return a.city ? areaLabel(a.city+(a.name || '')) : '';
+    }
+    function areaKey(text) {
+        let n=0;
+        for(const c of text) n=(Math.imul(n,31)+c.charCodeAt(0))|0;
+        return String(n);
+    }
+    function locationPrompt(chat,history) {
+        if (!chat?.id || !state.masterEnabled || !getCharObj(chat.id)) return '';
+        const id=String(chat.id), cfg=getCharConfig(id);
+        if (!cfg.enabled) return '';
+        const persona=areaKey([chat.myPersona,chat.persona].join('|'));
+        let trigger='';
+        scan: for (const m of (Array.isArray(history) ? history : chat.history || []).slice(-12).reverse()) {
+            if (!m || m.isThinking || m.isContextDisabled || !['user','assistant','model'].includes(m.role)) continue;
+            const text=String(m.content || m.text || '').replace(/<thinking>[\s\S]*?<\/thinking>/gi,'').slice(-1300);
+            for(const clause of text.split(/[，。！？；,!?;\n]/).reverse()) {
+                if (/(想去|准备|打算|要去|明天|下周|下个月|计划|假如|如果|曾经|以前|去年|打个比方|比如|还没|没到|没去|没搬|要不要|想搬|有空去)/.test(clause)) continue;
+                const move=/(搬家|搬去|搬到|搬来|搬进|搬回|迁居|定居|刚下飞机|刚下高铁|到家了|回家了|到站了|换了城市|搬完了|位置变了|刚落地|已抵达|^[我你他她]?(?:已经|刚刚|刚)?到了[啊啦呀！。]*$)/.test(clause);
+                const place=/(?:[我你]|我们|咱们|人|现在|目前|刚|已经|现居|住|回|在|到|去|来|抵|离开|出差|位置|所在地)/.test(clause)
+                    && (/[一-龥]{2,6}(?:市|区|县)/.test(clause.replace(/小区|社区|地区|区域|区别/g,'')) || cityNames.some(c=>clause.includes(c)));
+                if (move || place) {
+                    trigger=areaKey([m.id || m.timestamp || '',m.role,clause].join('|'));
+                    if (trigger!==cfg.lastAreaEvent && !move && cfg.areaChecked) {
+                        const prev=m.role==='user'?cfg.myArea:cfg.theirArea;
+                        if (prev && clause.includes(prev)) trigger=cfg.lastAreaEvent || '';
+                    }
+                    break scan;
+                }
+            }
+        }
+        const changed=!!(trigger && trigger!==cfg.lastAreaEvent) || (cfg.areaPersona!==persona &&
+            (personaArea(chat.myPersona)!==cfg.lastMySetting || personaArea(chat.persona)!==cfg.lastTheirSetting));
+        const missing=!cfg.myArea || !cfg.theirArea;
+        if (!changed && cfg.areaChecked && (!missing || cfg.areaUnknown) && !(cfg.areaRetry && (missing || cfg.retryMove))) {
+            pendingAreas.delete(id);
+            return '';
+        }
+        const mine=areaLabel(cfg.myArea) || (!cfg.myAreaCleared && personaArea(chat.myPersona));
+        const theirs=areaLabel(cfg.theirArea) || (!cfg.theirAreaCleared && personaArea(chat.persona));
+        pendingAreas.set(id,{persona,trigger,changed,archive:chat.activeArchiveId});
+        return '据人设及近聊，回复末附[MUSIC_LOC:用户市区|角色市区|约距km数值]。原 '+(mine||'?')+'|'+(theirs||'?')+'，不变写-，未知写?，忽略计划和往事，勿写详细地址。';
+    }
+    function consumeLocations(raw, chat, id, type) {
+        const re=/\[MUSIC_LOC\s*[:：]([^\]\r\n]*)\]/gi;
+        const visible=raw.slice(raw.lastIndexOf('</thinking>')<0 ? 0 : raw.lastIndexOf('</thinking>')+11);
+        const marker=[...visible.matchAll(re)].at(-1);
+        const clean=raw.replace(re,'').trimEnd();
+        const request=pendingAreas.get(id);
+        if (!request || type!=='private' || !state.masterEnabled || !chat || String(chat.id)!==id) return marker ? clean : raw;
+        pendingAreas.delete(id);
+        const cfg=getCharConfig(id);
+        if (!cfg.enabled || request.archive!==chat.activeArchiveId) return clean;
+        const fields=marker?.[1]?.split(/[|｜]/).map(v=>v.trim().replace('？','?'));
+        const valid=fields?.length===2 || fields?.length===3;
+        let malformed=!valid;
+        for (const [i,key,persona] of [[0,'myArea',chat.myPersona],[1,'theirArea',chat.persona]]) {
+            const old=cfg[key] || (cfg[key+'Cleared'] ? '' : personaArea(persona));
+            const field=valid ? fields[i] : '-';
+            const label=field==='?' ? '' : field==='-' ? old : areaLabel(field,old);
+            if (!label && field!=='?' && field!=='-') {malformed=true;continue;}
+            cfg[key]=label;
+            cfg[key+'Cleared']=field==='?' || (!label && !!cfg[key+'Cleared']);
+        }
+        const suggested=fields?.[2]?.replace(/^约/,'').replace(/(?:km|公里)$/i,'').trim();
+        if(valid && fields.slice(0,2).some(v=>v!=='-')) cfg.estimatedKm=null;
+        if(valid && cfg.myArea && cfg.theirArea && /^\d{1,5}(?:\.\d+)?$/.test(suggested || '') &&
+            Number(suggested)>0 && Number(suggested)<=20040) cfg.estimatedKm=Number(suggested);
+        const same=cfg.areaPersona===request.persona && cfg.lastAreaEvent===request.trigger;
+        cfg.areaRetry=malformed && !(same && cfg.areaRetry);
+        cfg.retryMove=!!(request.changed && malformed);
+        cfg.areaUnknown=valid || !cfg.areaRetry;
+        cfg.areaChecked=true;
+        cfg.lastAreaEvent=request.trigger;
+        cfg.areaPersona=request.persona;
+        cfg.lastMySetting=personaArea(chat.myPersona);
+        cfg.lastTheirSetting=personaArea(chat.persona);
+        void saveState();
+        if(getActiveCharId()===id) {
+            const dist=document.getElementById('mm-dist-btn');
+            if(dist) dist.textContent=estimateDistanceForChar(id);
+            const label=document.getElementById('mm-location-summary');
+            if(label) label.textContent=areaSummary(chat,cfg);
+        }
+        return clean;
+    }
+    function areaSummary(ch,cfg) {
+        const a=cfg.myArea || (!cfg.myAreaCleared && personaArea(ch?.myPersona)) || '待识别';
+        const b=cfg.theirArea || (!cfg.theirAreaCleared && personaArea(ch?.persona)) || '待识别';
+        return '我 · '+a+'　／　'+(ch?.remarkName || ch?.realName || '角色')+' · '+b;
+    }
+
     function estimateDistanceForChar(charId) {
         const ch=getCharObj(charId);
         if (!ch) return DEFAULT_DISTANCE;
         const cfg=getCharConfig(charId);
-        const mine=cfg.myArea || ch.myPersona || '';
-        const theirs=cfg.theirArea || ch.persona || '';
-        const explicit = (mine+' '+theirs).match(/(?:距离|相隔|相距)\s*([0-9]+(?:\.[0-9]+)?)\s*(km|公里|千米)/i);
-        if (explicit && !cfg.myArea && !cfg.theirArea) return explicit[1]+' km';
+        const mine=cfg.myArea || (!cfg.myAreaCleared && personaArea(ch.myPersona));
+        const theirs=cfg.theirArea || (!cfg.theirAreaCleared && personaArea(ch.persona));
         const a=locationOf(mine), b=locationOf(theirs);
-        if (!a.city || !b.city || !a.point || !b.point) return DEFAULT_DISTANCE;
-        if (a.city===b.city && (!a.name || !b.name)) return '距离未知';
-        const km=haversineKm(a.point,b.point);
-        return km ? '约 '+km+' km' : '同区 · 距离未知';
+        const format=n=>'约 '+Math.max(0.1,n).toFixed(1)+' km';
+        if (a.point && b.point && (a.city!==b.city || (a.name && b.name && a.name!==b.name))) {
+            const km=haversineKm(a.point,b.point);
+            if(km>0) return format(km);
+        }
+        if (mine && theirs && cfg.estimatedKm>0 && (a.city!==b.city || cfg.estimatedKm<=200)) return format(cfg.estimatedKm);
+        return DEFAULT_DISTANCE;
     }
 
     function getCharConfig(charId) {
@@ -1178,8 +1293,8 @@
         }
 
         const statusLine = active && cfg.currentTrack
-            ? `状态：你们正在一起听（${cfg.sessionStatus === 'playing' ? '播放中' : '已暂停'}）《${cfg.currentTrack.name}》${cfg.currentTrack.artists ? '-' + cfg.currentTrack.artists : ''}${liveDetail}（距离 ${estimateDistanceForChar(charId)}）；常驻歌单共${count}首${sampleTitles ? '（含' + sampleTitles + '）' : ''}。`
-            : `状态：当前未在播放（距离 ${estimateDistanceForChar(charId)}）；常驻歌单共${count}首${sampleTitles ? '（含' + sampleTitles + '）' : ''}。`;
+            ? `状态：你们正在一起听（${cfg.sessionStatus === 'playing' ? '播放中' : '已暂停'}）《${cfg.currentTrack.name}》${cfg.currentTrack.artists ? '-' + cfg.currentTrack.artists : ''}${liveDetail}；常驻歌单共${count}首${sampleTitles ? '（含' + sampleTitles + '）' : ''}。`
+            : `状态：当前未在播放；常驻歌单共${count}首${sampleTitles ? '（含' + sampleTitles + '）' : ''}。`;
 
         const histLine = listenedText ? `\n曾一起听过：${listenedText}。` : '';
         const alarmLine = alarmsText ? `\n已提交的闹铃请求：${alarmsText}。` : '';
@@ -1194,7 +1309,7 @@
         const orig = window.buildLivelyPostscript;
         window.buildLivelyPostscript = function (...args) {
             const base = orig.apply(this, args);
-            const hint = buildPromptHint(args[0], args[1]);
+            const hint = [buildPromptHint(args[0], args[1]),locationPrompt(args[0],args[1])].filter(Boolean).join('\n');
             if (!hint) return base;
             const trimmedBase = typeof base === 'string' ? base.trimEnd() : '';
             return trimmedBase ? `${trimmedBase}\n\n${hint}` : hint;
@@ -1206,6 +1321,9 @@
         hookedHandleAi = true;
         const orig = window.handleAiReplyContent;
         window.handleAiReplyContent = function (rawContent, ...rest) {
+            if (typeof rawContent === 'string') {
+                rawContent=consumeLocations(rawContent,rest[0],String(rest[1] || rest[0]?.id || ''),rest[2]);
+            }
             if (!state.masterEnabled || typeof rawContent !== 'string' || (!rawContent.includes('[MUSIC_PLAY:') && !rawContent.includes('[MUSIC_ALARM:'))) {
                 return orig.call(this, rawContent, ...rest);
             }
@@ -1751,9 +1869,8 @@
         openSheetHtml(`
             <div class="mm-sheet-hdr"><b>设置</b><button type="button" class="mm-sheet-btn" id="mm-st-close">完成</button></div>
             <div class="mm-row"><span>当前角色</span><b>${esc(ch?.remarkName || ch?.realName || charId)}</b></div>
-            <div style="font-size:12px;opacity:.8">距离按区县参考点估算，留空读取人设，不使用定位。</div>
-            <input class="mm-input" id="mm-my-area" placeholder="我的位置，如北京市海淀区" value="${esc(cfg.myArea)}">
-            <input class="mm-input" id="mm-their-area" placeholder="角色位置，如北京市朝阳区" value="${esc(cfg.theirArea)}">
+            <div id="mm-location-summary" style="font-size:13px;line-height:1.7">${esc(areaSummary(ch,cfg))}</div>
+            <div style="font-size:12px;opacity:.7">根据人设和聊天自动估算，位置变化时更新，不使用手机定位。</div>
             <div class="mm-row"><span>该角色一起听开关</span><button type="button" class="mm-switch ${cfg.enabled ? 'on' : ''}" id="mm-st-char-en"></button></div>
             <div class="mm-row"><span>听歌与闹铃自动写入长期记忆</span><button type="button" class="mm-switch ${state.autoSaveMemory ? 'on' : ''}" id="mm-st-mem"></button></div>
             <div class="mm-row"><span>缩小时完全隐藏悬浮条</span><button type="button" class="mm-switch ${state.miniHidden ? 'on' : ''}" id="mm-st-hide-mini"></button></div>
@@ -1892,8 +2009,6 @@
                     return showToast('请填全独立 API 的 HTTPS 地址、密钥和模型，或全部清空');
                 if (target !== state.serverUrl && token && !window.confirm('确认向 ' + target + ' 发送音乐口令？')) return;
                 if (api.url && api.url !== state.musicApi.url && !window.confirm('使用 ' + new URL(api.url).origin + ' 进行 AI 筛歌和选副歌？将发送独立密钥、角色设定和最近最多 12 条聊天内容。')) return;
-                cfg.myArea=b.querySelector('#mm-my-area').value.trim();
-                cfg.theirArea=b.querySelector('#mm-their-area').value.trim();
                 state.serverUrl = target;
                 state.token = token;
                 state.musicApi = api;

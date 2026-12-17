@@ -1811,7 +1811,7 @@ async function createBranchArchiveAtMessage(messageId) {
 function isChatArchiveBusy(chat) {
     const call = window.VideoCallModule?.state;
     if (call?.incomingCall?.chat === chat) return true;
-    return __uwuInFlightChatIds.has(chat.id)
+    return __uwuInFlightChatIds.has(toChatFlightKey(chat?.id))
         || window.VoiceInputPlugin?.isRecordingFor(chat.id, currentChatType)
         || (call?.isCallActive && call.currentChat === chat);
 }
@@ -3653,6 +3653,7 @@ window.saveSingleChatFast = saveSingleChatFast;
 
 // 按角色 ID 隔离的并发锁：不同角色 (A 和 B) 可真正同时请求，同一角色不会重复重入
 const __uwuInFlightChatIds = new Set();
+function toChatFlightKey(id) { return id == null ? '' : String(id); }
 // Only cache the pure history filtering stage after a failed HTTP request. Never cache time-sensitive prompts or memory.
 const mouxiRetryHistoryCache=new Map();
 function mouxiRetryHistoryKey(chat,history){
@@ -3664,33 +3665,23 @@ function mouxiRetryHistoryKey(chat,history){
 }
 
 function showChatGeneratingPopup(chatId, chatType) {
+    const key = toChatFlightKey(chatId);
     const target = chatType === 'group'
-        ? (db.groups || []).find(g => g.id === chatId)
-        : (db.characters || []).find(c => c.id === chatId);
+        ? (db.groups || []).find(g => String(g.id) === key)
+        : (db.characters || []).find(c => String(c.id) === key);
     const name = target ? (chatType === 'group' ? target.name : (target.remarkName || target.realName || '该角色')) : '该角色';
-    const msg = `「${name}」的对话正在生成中，请等本轮回复完成后再点击，避免重复发送影响效果。`;
-    try {
-        let modal = document.getElementById('uwu-generating-guard-modal');
-        if (!modal) {
-            modal = document.createElement('div');
-            modal.id = 'uwu-generating-guard-modal';
-            modal.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.45);display:none;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;';
-            modal.innerHTML = '<div style="width:100%;max-width:300px;background:#fff;color:#1f2329;border-radius:16px;padding:20px 18px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.22);text-align:center;font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',sans-serif;"><div style="font-size:16px;font-weight:600;margin-bottom:8px;">该角色对话正在生成</div><div id="uwu-generating-guard-msg" style="font-size:13.5px;line-height:1.6;color:#555;margin-bottom:16px;"></div><button type="button" id="uwu-generating-guard-ok" style="width:100%;height:38px;border:none;border-radius:10px;background:#1f2329;color:#fff;font-size:14px;font-weight:500;cursor:pointer;">知道了</button></div>';
-            modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
-            modal.querySelector('#uwu-generating-guard-ok').addEventListener('click', () => { modal.style.display = 'none'; });
-            document.body.appendChild(modal);
-        }
-        const msgEl = modal.querySelector('#uwu-generating-guard-msg');
-        if (msgEl) msgEl.textContent = msg;
-        modal.style.display = 'flex';
-    } catch (e) {
-        if (typeof showToast === 'function') showToast('该角色对话正在生成');
+    const msg = `「${name}」正在生成中，请稍候…`;
+    if (typeof showToast === 'function') {
+        showToast(msg, 2200);
+        return;
     }
+    try { window.showToast?.(msg, 2200); } catch (e) {}
 }
 
 // AI 交互逻辑
 async function getAiReply(chatId, chatType, isBackground = false) {
-    if (__uwuInFlightChatIds.has(chatId) || (isGenerating && !isBackground && currentChatId === chatId)) {
+    const __chatFlightKey = toChatFlightKey(chatId);
+    if (__uwuInFlightChatIds.has(__chatFlightKey) || (isGenerating && !isBackground && toChatFlightKey(currentChatId) === __chatFlightKey)) {
         if (!isBackground) showChatGeneratingPopup(chatId, chatType);
         return;
     }
@@ -3732,7 +3723,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         url = url.slice(0, -1);
     }
 
-    __uwuInFlightChatIds.add(chatId);
+    __uwuInFlightChatIds.add(__chatFlightKey);
     let callGuard, usageReport, usageFinished = false;
     let retryHistory, retryKey, retryScope, failedHttp=false;
     const preparationStart=performance.now();
@@ -4356,8 +4347,8 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         if (!usageFinished && usageReport) {
             try { window.MouxiRequestDiagnostics?.finish(usageReport,null,'未完成'); } catch {}
         }
-        __uwuInFlightChatIds.delete(chatId);
-        if (currentChatId === chatId) {
+        __uwuInFlightChatIds.delete(__chatFlightKey);
+        if (toChatFlightKey(currentChatId) === __chatFlightKey) {
             isGenerating = false;
             getReplyBtn.removeAttribute('aria-busy');
             getReplyBtn.style.opacity = '';
@@ -5102,7 +5093,7 @@ async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChat
 }
 
 async function handleRegenerate() {
-    if (__uwuInFlightChatIds.has(currentChatId) || isGenerating) {
+    if (__uwuInFlightChatIds.has(toChatFlightKey(currentChatId)) || isGenerating) {
         showChatGeneratingPopup(currentChatId, currentChatType);
         return;
     }
@@ -7315,10 +7306,10 @@ function openChatRoom(chatId, type) {
     }
     getReplyBtn.style.display = 'inline-flex';
     chatRoomScreen.style.backgroundImage = chat.chatBg ? `url(${chat.chatBg})` : 'none';
-    const __inFlight = __uwuInFlightChatIds.has(chatId);
+    const __inFlight = __uwuInFlightChatIds.has(toChatFlightKey(chatId));
     isGenerating = __inFlight;
     if (__inFlight) {
-        const __typingName = chatType === 'private' ? chat.remarkName : chat.name;
+        const __typingName = type === 'private' ? chat.remarkName : chat.name;
         typingIndicator.textContent = `“${__typingName}”正在输入中...`;
         typingIndicator.style.display = 'block';
         getReplyBtn.setAttribute('aria-busy', 'true');
@@ -7414,7 +7405,11 @@ function openChatRoom(chatId, type) {
 
 async function sendMessage() {
     const text = messageInput.value.trim();
-    if (!text || isGenerating) return;
+    if (!text) return;
+    if (__uwuInFlightChatIds.has(toChatFlightKey(currentChatId)) || isGenerating) {
+        showChatGeneratingPopup(currentChatId, currentChatType);
+        return;
+    }
     const chatType = currentChatType;
     const chat = (chatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
     if (!chat) return;

@@ -917,6 +917,13 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
         transcriptDiv.className = 'voice-transcript';
         transcriptDiv.textContent = voiceMatch[1].trim();
         wrapper.appendChild(transcriptDiv);
+        if (isDebugMode && message.role === 'user' && window.MouxiVoiceProsody?.formatDebugLabel) {
+            const prosodyDiv = document.createElement('div');
+            prosodyDiv.className = 'voice-prosody-debug';
+            prosodyDiv.style.cssText = 'font-size:11px;line-height:1.4;color:#8e8e93;margin-top:3px;padding:2px 6px;border-radius:6px;background:rgba(128,128,128,0.1);max-width:85%;word-break:break-word;';
+            prosodyDiv.textContent = window.MouxiVoiceProsody.formatDebugLabel(message.voiceProsody);
+            wrapper.appendChild(prosodyDiv);
+        }
     } else if (photoVideoMatch) {
         const pvContent = photoVideoMatch[1].trim();
         let isRealPhoto = false;

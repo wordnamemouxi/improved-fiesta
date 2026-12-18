@@ -1104,7 +1104,7 @@
                 '现在需要从候选歌曲里选出最符合你人设、世界观与当下聊天氛围的一首。只输出 JSON：{"index":数字}，不要输出其他内容。',
                 `搜索词：${query}\n候选歌曲：\n${listText}`
             );
-            const out = await callMusicOrMainAi(messages, 60);
+            const out = await callMusicOrMainAi(messages);
             const m = String(out || '').match(/\{[\s\S]*\}/);
             if (m) {
                 const idx = Number(JSON.parse(m[0]).index);
@@ -1121,7 +1121,7 @@
         return base + (/\/v1$/i.test(base) ? '/chat/completions' : '/v1/chat/completions');
     }
 
-    async function callMusicOrMainAi(messages, maxTokens = 160) {
+    async function callMusicOrMainAi(messages) {
         const custom = state.musicApi;
         const independent = !!(custom.url || custom.key || custom.model);
         const cfg = independent ? custom : (window.db?.apiSettings || (typeof db !== 'undefined' && db?.apiSettings) || window.apiConfig);
@@ -1253,7 +1253,7 @@
                 : `请按你的人设和我们最近的氛围，挑一张你想和我一起听的歌单，${safeCount} 首左右。`;
 
             const messages = buildMainChatAlignedMessages(charId, instruction, userPayload);
-            const raw = await callMusicOrMainAi(messages, 1800);
+            const raw = await callMusicOrMainAi(messages);
             const parsed = parseCharPlaylistJson(raw);
             if (!parsed || !parsed.songs.length) {
                 showToast('副 API 未返回有效歌单 JSON，请重试或检查独立 API 设置');
@@ -1346,7 +1346,7 @@
                 '现在需要结合你们的聊天记录、人设与世界书，从下面歌词中选出最适合设为闹铃的 20-35 秒副歌/高潮片段。只输出 JSON：{"startSec":数字,"endSec":数字,"reason":"简短理由"}。',
                 `歌曲：《${songName}》\n带秒数歌词：\n${lrcText}`
             );
-            const out = await callMusicOrMainAi(messages, 140);
+            const out = await callMusicOrMainAi(messages);
             const parsed = parseChorusJson(out);
             if (parsed) return clampChorusWindow(parsed.startSec, parsed.endSec, totalSec);
         } catch (e) {}
@@ -2703,12 +2703,18 @@
         }
         function watch() {
             entries();
-            const observer=new MutationObserver(entries);
+            let queued = false;
+            function scheduleEntries() {
+                if (queued) return;
+                queued = true;
+                requestAnimationFrame(() => { queued = false; entries(); });
+            }
+            const observer=new MutationObserver(scheduleEntries);
             for(const id of ['chat-room-screen','chat-settings-screen']) {
                 const el=document.getElementById(id);
                 if (el) observer.observe(el,{attributes:true,attributeFilter:['class'],childList:true});
             }
-            document.addEventListener('click',()=>queueMicrotask(entries));
+            document.addEventListener('click', scheduleEntries);
         }
         if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',watch); else watch();
         document.addEventListener('click', e=>{

@@ -186,7 +186,7 @@
             if (state.proxyToken) headers.Authorization = 'Bearer ' + state.proxyToken;
         } else url.searchParams.set('key', state.amapKey.trim());
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
+        const timer = setTimeout(() => controller.abort(), 30000);
         try {
             const response = await fetch(url.href, {headers, credentials:'omit', redirect:'error', signal:controller.signal});
             if (!response.ok) throw Error('地图 HTTP ' + response.status);

@@ -997,7 +997,6 @@ function initHomeSortables() {
         console.error("SortableJS not loaded");
         return;
     }
-
     const handleGlobalDrag = (e) => {
         currentDragX = e.clientX || (e.touches && e.touches[0].clientX) || 0;
     };
@@ -1997,8 +1996,7 @@ function renderChatList() {
         const previous=chatListRowStates.get(li);
         if(!previous||state.some((value,i)=>value!==previous[i])) {
         li.innerHTML = `
-            <img alt="" class="chat-avatar ${avatarClass}" decoding="async">
-            <div class="item-details">
+            <img alt="" class="chat-avatar ${avatarClass}" decoding="async">            <div class="item-details">
                 <div class="item-details-row" style="justify-content: flex-start; align-items: center;">
                     <div class="item-name"></div>
                     ${pinBadgeHTML}
@@ -2510,7 +2508,7 @@ async function collectCharacterPackageData(character) {
 }
 
 function showCharacterCardExport(character) {
-    const { element, button, download } = memoryZipUi;
+    const { element, button } = memoryZipUi;
     const dialog = element('dialog', undefined, { className: 'uwu-memory-dialog' });
     const label = element('label', '同时导出长期记忆、暗号及图片');
     const include = element('input', undefined, { type: 'checkbox', checked: true });
@@ -2525,13 +2523,76 @@ function showCharacterCardExport(character) {
     const tip = element('p', `将把角色卡连同聊天记录 (${msgCount})、日记 (${journalCount})、存档 (${archiveCount})、世界书 (${wbEntryCount})、相片、表情包与长期记忆一并打包为 ZIP 压缩包。`);
     const status = element('p');
     status.setAttribute('role', 'status');
+    const fallbackBox = element('div');
+    fallbackBox.style.cssText = 'display:none;margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;';
+    fallbackBox.style.display = 'none';
+
+    const activeUrls = [];
+    const cleanupUrls = () => {
+        while (activeUrls.length) {
+            try { URL.revokeObjectURL(activeUrls.pop()); } catch {}
+        }
+    };
+
+    const triggerSafeDownload = (blob, filename) => {
+        const url = URL.createObjectURL(blob);
+        activeUrls.push(url);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.rel = 'noopener';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => { try { link.remove(); } catch {} }, 1500);
+        // 延长 Blob URL 生命周期至 2 分钟，防止安卓 WebView 读取大压缩包中途失效
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 120000);
+        return url;
+    };
+
+    const buildAndOfferFallback = (blob, filename, sizeMb) => {
+        const url = triggerSafeDownload(blob, filename);
+        fallbackBox.innerHTML = '';
+        fallbackBox.style.display = 'flex';
+
+        const manualLink = document.createElement('a');
+        manualLink.href = url;
+        manualLink.download = filename;
+        manualLink.className = 'btn btn-neutral';
+        manualLink.textContent = '重新点击下载';
+        manualLink.style.textDecoration = 'none';
+        fallbackBox.appendChild(manualLink);
+
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+            const shareBtn = button('系统分享 / 保存到手机', async () => {
+                try {
+                    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+                    if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+                        status.textContent = '当前环境不支持文件分享，请点「重新点击下载」或在浏览器中导出。';
+                        return;
+                    }
+                    await navigator.share({ files: [file], title: filename });
+                    status.textContent = '已调起系统分享保存。';
+                } catch (e) {
+                    if (e && e.name !== 'AbortError') {
+                        status.textContent = '分享失败：' + e.message;
+                    }
+                }
+            });
+            fallbackBox.appendChild(shareBtn);
+        }
+
+        status.textContent = `已打包完成（${sizeMb} MB）：${filename}。若手机未自动弹出下载，请点下方「系统分享 / 保存到手机」或「重新点击下载」。`;
+    };
 
     const save = button('下载角色完整压缩包 (.zip)', async () => {
         save.disabled = true;
+        fallbackBox.style.display = 'none';
+        status.textContent = '正在收集角色资料并打包，请稍候…';
         try {
             const card = await exportCharacterCard(character, include.checked);
             const pkg = await collectCharacterPackageData(character);
-            const name = card.data.name.replace(/[\\/:*?"<>|]/g, '_');
+            const name = (card.data.name || '角色').replace(/[\\/:*?"<>|]/g, '_');
             const manifest = {
                 format: 'uwu-character-package',
                 version: 2,
@@ -2555,7 +2616,9 @@ function showCharacterCardExport(character) {
                     includesMemory: Boolean(include.checked)
                 }
             };
+            let blob, filename;
             if (typeof fflate !== 'undefined' && typeof fflate.zipSync === 'function') {
+                // 使用 level: 1 降低手机 WebView 打包内存与耗时，避免卡死无响应
                 const zipData = fflate.zipSync({
                     'manifest.json': fflate.strToU8(JSON.stringify(manifest, null, 2)),
                     'character.json': fflate.strToU8(JSON.stringify(card, null, 2)),
@@ -2563,21 +2626,51 @@ function showCharacterCardExport(character) {
                     'worldbooks.json': fflate.strToU8(JSON.stringify(pkg.worldbooks, null, 2)),
                     'photos.json': fflate.strToU8(JSON.stringify(pkg.photos, null, 2)),
                     'stickers.json': fflate.strToU8(JSON.stringify(pkg.stickers, null, 2))
-                }, { level: 6 });
-                download(new Blob([zipData], { type: 'application/zip' }), `${name}-角色卡.zip`);
+                }, { level: 1 });
+                blob = new Blob([zipData], { type: 'application/zip' });
+                filename = `${name}-角色卡.zip`;
             } else {
-                download(new Blob([JSON.stringify(card)], { type: 'application/json' }), `${name}-角色卡.json`);
+                blob = new Blob([JSON.stringify(card, null, 2)], { type: 'application/json' });
+                filename = `${name}-角色卡.json`;
             }
-            dialog.close();
+            const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+            buildAndOfferFallback(blob, filename, sizeMb);
+            if (typeof showToast === 'function') showToast(`角色卡已打包 (${sizeMb} MB)`);
         } catch (error) {
-            status.textContent = error.message;
+            status.textContent = '导出失败：' + (error?.message || String(error));
         } finally {
             save.disabled = false;
         }
     });
-    dialog.append(element('h2', '导出角色卡'), tip, label,
-        element('p', '勾选后，拥有该文件的人可以读取随卡保存的长期记忆、暗号及图片。'), save, status, button('取消', () => dialog.close()));
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+    const saveJson = button('仅导出轻量角色卡 (.json)', async () => {
+        saveJson.disabled = true;
+        status.textContent = '正在生成轻量角色卡 JSON…';
+        try {
+            const card = await exportCharacterCard(character, include.checked);
+            const name = (card.data.name || '角色').replace(/[\\/:*?"<>|]/g, '_');
+            const blob = new Blob([JSON.stringify(card, null, 2)], { type: 'application/json' });
+            const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+            buildAndOfferFallback(blob, `${name}-角色卡.json`, sizeMb);
+        } catch (error) {
+            status.textContent = '导出失败：' + (error?.message || String(error));
+        } finally {
+            saveJson.disabled = false;
+        }
+    });
+
+    dialog.append(
+        element('h2', '导出角色卡'),
+        tip,
+        label,
+        element('p', '勾选后，拥有该文件的人可以读取随卡保存的长期记忆、暗号及图片。'),
+        save,
+        saveJson,
+        status,
+        fallbackBox,
+        button('关闭', () => dialog.close())
+    );
+    dialog.addEventListener('close', () => { cleanupUrls(); dialog.remove(); }, { once: true });
     document.body.append(dialog);
     dialog.showModal();
 }
@@ -2902,8 +2995,7 @@ async function createCharacterFromData(data, avatar, { first=false, includeMemor
                                     newBookName = renamedName;
                                     // 二次冲突检查
                                     if (db.worldBooks.some(wb => wb.name.toLowerCase() === newBookName.toLowerCase())) {
-                                        newBookName = `${newBookName}_${Math.random().toString(36).substr(2, 4)}`;
-                                    }
+                                        newBookName = `${newBookName}_${Math.random().toString(36).substr(2, 4)}`;                                    }
                                 }
                                 
                                 const newBook = {

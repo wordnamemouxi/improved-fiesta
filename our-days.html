@@ -459,13 +459,39 @@ function syncThumbSnapshot(){
       }
       let cid = (HOST_BRIDGE && HOST_BRIDGE.charId) ? HOST_BRIDGE.scope : (S.charId || 'default');
       let k = hour(S);
+      const _assetName = (id, list) => {
+        const hit = (list || []).find(x => x.id === id);
+        return hit ? String(hit.name || '').replace(/^✦\s*/, '') : (id || '');
+      };
+      const _fmtLook = (w) => {
+        if (!w) return '';
+        const parts = [_assetName(w.hair, PD_HAIRS), _assetName(w.clothes, PD_CLOTHES), w.acc && w.acc !== 'none' ? _assetName(w.acc, PD_ACCS) : ''].filter(Boolean);
+        return parts.join(' + ');
+      };
+      const _catLabel = S.cat ? (S.catCustom ? '自定义贴纸' : (S.catSticker || breeds[S.breed || 0] || '小猫')) : '无';
       let payload = {
         thumb: out.toDataURL('image/png'),
         place: places[S.bg] || '灯塔海岸',
         timeLabel: stamp[k] || '黄昏',
+        themeName: themes[S.theme] || '',
         days: S.love ? Math.max(1, diff(S.love) + 1) : null,
         marksCount: Array.isArray(S.marks) ? S.marks.length : 0,
         charName: S.name || '她',
+        lookSummary: {
+          place: places[S.bg] || '灯塔海岸',
+          timeLabel: stamp[k] || '黄昏',
+          themeName: themes[S.theme] || '',
+          meLook: _fmtLook(S.pd && S.pd.me),
+          herLook: _fmtLook(S.pd && S.pd.her),
+          scarf: Boolean(S.pd && S.pd.scarf),
+          catLabel: _catLabel,
+          quote: String(S.quote || '').slice(0, 70),
+          marks: Array.isArray(S.marks) ? S.marks.slice(0, 6).map(m => `${m.k}:${m.t}${m.s ? '(' + String(m.s).slice(0, 40) + ')' : ''}`) : [],
+          mode: String(S.mode || ''),
+          why: String(S.why || '').slice(0, 220),
+          arrangedByAi: S.mode === 'AI 自主布置',
+          arrangedAt: S.arrangedAt || Date.now()
+        },
         updatedAt: Date.now()
       };
       localStorage.setItem('mx.days.v5.thumb.' + cid, JSON.stringify(payload));
@@ -971,8 +997,7 @@ function closet(){
   }
   let cu=t.custom;
   return nav
-    + pdSwatches('基础肤色',PD_SKINS,t.skin,8,'skin')
-    + `<div class="pd-custom-box"><div class="row"><b>单次叠加透明 PNG</b>${button('去素材导入工坊','turn(5)','link')}</div><small>临时给当前角色叠一层额外装饰图；如果想永久入库到头发/衣服/发饰/锚点列表，请点右上角「素材导入工坊」。</small><input type="file" accept="image/png" onchange="pdImportCustom(this)" style="margin-top:8px">`
+    + pdSwatches('基础肤色',PD_SKINS,t.skin,8,'skin')    + `<div class="pd-custom-box"><div class="row"><b>单次叠加透明 PNG</b>${button('去素材导入工坊','turn(5)','link')}</div><small>临时给当前角色叠一层额外装饰图；如果想永久入库到头发/衣服/发饰/锚点列表，请点右上角「素材导入工坊」。</small><input type="file" accept="image/png" onchange="pdImportCustom(this)" style="margin-top:8px">`
     + (cu?`<div class="pd-nudge"><label>左右 X<input type="range" min="-30" max="30" value="${cu.x||0}" oninput="pdNudge('x',this.value)"></label><label>上下 Y<input type="range" min="-30" max="30" value="${cu.y||0}" oninput="pdNudge('y',this.value)"></label><label>缩放<input type="range" min="0.4" max="1.6" step="0.05" value="${cu.scale||1}" oninput="pdNudge('scale',this.value)"></label></div>${button('移除自定义叠层',"pdSet('custom',null)",'link full')}`:'')
     + `</div>`;
 }
@@ -1288,9 +1313,18 @@ function resetPicker(){request?.abort();undoLook=null;round=0}
 const services=HOST_BRIDGE?[['main','主 API'],['secondary','副 API'],...HOST_BRIDGE.presets,['custom','自定义']]:[['custom','自定义']];
 let service=services[0][0];
 const models=new Map();
+function pickApiKey(raw){
+  const list=String(raw||'').split(/[\r\n,]+/).map(s=>s.trim()).filter(Boolean);
+  return list.length?list[Math.floor(Math.random()*list.length)]:'';
+}
 function config(){
   const c=service==='custom'?liveConfig:HOST_BRIDGE.getApiConfig(service)||{};
-  return {url:(c.url||c.apiUrl||'').trim(),token:(c.key||c.apiKey||c.token||'').trim(),model:models.get(service)??c.model??''};
+  return {
+    provider:String(c.provider||'').trim().toLowerCase(),
+    url:(c.url||c.apiUrl||'').trim(),
+    token:pickApiKey(c.key||c.apiKey||c.token||''),
+    model:models.get(service)??c.model??''
+  };
 }
 function controls(){
   return '<label>服务 API · OpenAI 兼容</label><select id="service" onchange="service=this.value;setupApi()">'+services.map(([k,v])=>`<option value="${esc(k)}" ${k===service?'selected':''}>${esc(v)}</option>`).join('')+'</select><div id="apiFields"></div>'
@@ -1312,46 +1346,116 @@ function setupApi(){
   }
   $('#model').oninput=()=>models.set(service,val('model'));
 }
-function endpoint(cfg,path){
+function isGeminiApi(cfg){
+  return cfg.provider==='gemini' || /generativelanguage\.googleapis\.com/i.test(cfg.url||'');
+}
+function endpoint(cfg,path,autoV1=true){
   if(!cfg.url)throw Error('请先配置服务地址');
-  const u=new URL(cfg.url);
+  const rawUrl=/^https?:\/\//i.test(cfg.url)?cfg.url:'https://'+cfg.url;
+  const u=new URL(rawUrl);
   if(u.username||u.password||!(u.protocol==='https:'||u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)))throw Error('仅接受 HTTPS 或本机开发接口');
-  u.pathname=u.pathname.replace(/\/+$/,'').replace(/\/(chat\/completions|models)$/,'')+'/'+path;
+  let p=u.pathname.replace(/\/+$/,'').replace(/\/(chat\/completions|models)$/,'');
+  if(isGeminiApi(cfg)){
+    const base=p.replace(/\/v1beta(\/openai)?$/,'');
+    if(!path||path==='models'){
+      u.pathname=base+'/v1beta/models';
+      if(cfg.token)u.searchParams.set('key',cfg.token);
+      return u.href;
+    }
+    u.pathname=base+'/v1beta/models/'+encodeURIComponent(cfg.model)+':generateContent';
+    if(cfg.token)u.searchParams.set('key',cfg.token);
+    return u.href;
+  }
+  if(autoV1 && !/\/(v\d+(beta)?|openai|api\/v\d+)$/i.test(p)){
+    p=p+'/v1';
+  }
+  u.pathname=p+'/'+path;
   return u.href;
+}
+function extractJsonObject(raw){
+  if(typeof raw!=='string'||!raw.trim()||raw.length>=150000)return null;
+  if(raw.trim().startsWith('['))throw Error('需要 JSON 对象');
+  const chunks=raw.match(/```(?:json)?\s*[\s\S]*?```/gi)||[raw];
+  for(const text of chunks){
+    let depth=0,start,quoted=false,slash=false;
+    for(let i=0;i<text.length;i++){
+      const c=text[i];
+      if(quoted){if(slash)slash=false;else if(c==='\\')slash=true;else if(c==='"')quoted=false;continue}
+      if(depth&&c==='"')quoted=true;
+      if(c==='{'&&depth++===0)start=i;
+      if(c==='}'&&depth&&--depth===0)try{return JSON.parse(text.slice(start,i+1))}catch{}
+    }
+  }
+  return null;
 }
 async function callApi(cfg,payload){
   request?.abort();
-  const ctrl=request=new AbortController(),timer=setTimeout(()=>ctrl.abort(),50000);
+  const ctrl=request=new AbortController();
+  let timedOut=false;
+  const timer=setTimeout(()=>{timedOut=true;ctrl.abort()},180000);
   try{
-    const url=endpoint(cfg,payload?'chat/completions':'models');
-    const headers=cfg.token?{Authorization:'Bearer '+cfg.token}:{};
-    if(payload)headers['Content-Type']='application/json';
-    const send=()=>fetch(url,{redirect:'error',headers,signal:ctrl.signal,method:payload?'POST':'GET',body:JSON.stringify(payload)});
-    let res=await send();
-    if(payload && [400,422].includes(res.status) && /response_format|json_object/i.test(await res.text())){
-      delete payload.response_format;
-      res=await send();
+    const gemini=isGeminiApi(cfg);
+    const makeInit=(bodyObj)=>{
+      const headers={};
+      if(!gemini && cfg.token)headers['Authorization']='Bearer '+cfg.token;
+      if(bodyObj){
+        headers['Content-Type']='application/json';
+        return {method:'POST',headers,signal:ctrl.signal,body:JSON.stringify(bodyObj)};
+      }
+      return {method:'GET',headers,signal:ctrl.signal};
+    };
+    const path=payload?'chat/completions':'models';
+    let url=endpoint(cfg,path,true);
+    let bodyObj=payload;
+    if(gemini && payload){
+      const sys=(payload.messages||[]).filter(m=>m.role==='system').map(m=>m.content).join('\n');
+      const usr=(payload.messages||[]).filter(m=>m.role!=='system').map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]}));
+      bodyObj={
+        ...(sys?{systemInstruction:{parts:[{text:sys}]}}:{}),
+        contents:usr,
+        generationConfig:{responseMimeType:'application/json'}
+      };
     }
-    if(!res.ok)throw Error('服务返回 HTTP '+res.status+'，请检查地址、密钥与模型');
-    const json=await res.json();
-    if(!payload)return json;
-    const raw=json?.choices?.[0]?.message?.content;
-    if(typeof raw==='string'&&raw.length<100000){
-      if(raw.trim().startsWith('['))throw Error('需要 JSON 对象');
-      const chunks=raw.match(/```(?:json)?\s*[\s\S]*?```/gi)||[raw];
-      for(const text of chunks){
-        let depth=0,start,quoted=false,slash=false;
-        for(let i=0;i<text.length;i++){
-          const c=text[i];
-          if(quoted){if(slash)slash=false;else if(c==='\\')slash=true;else if(c==='"')quoted=false;continue}
-          if(depth&&c==='"')quoted=true;
-          if(c==='{'&&depth++===0)start=i;
-          if(c==='}'&&depth&&--depth===0)try{return JSON.parse(text.slice(start,i+1))}catch{}
-        }
+    let res=await fetch(url,makeInit(bodyObj));
+    if(!gemini && res.status===404){
+      const fallbackUrl=endpoint(cfg,path,false);
+      if(fallbackUrl!==url){
+        url=fallbackUrl;
+        res=await fetch(url,makeInit(bodyObj));
       }
     }
+    if(!gemini && payload && [400,422].includes(res.status)){
+      const errText=await res.text().catch(()=>'');
+      if(/response_format|json_object/i.test(errText)){
+        const retryPayload={...payload};
+        delete retryPayload.response_format;
+        res=await fetch(url,makeInit(retryPayload));
+      }else{
+        throw Error('服务返回 HTTP '+res.status+(errText?'：'+errText.slice(0,120):''));
+      }
+    }
+    if(!res.ok){
+      const errText=await res.text().catch(()=>'');
+      throw Error('服务返回 HTTP '+res.status+'，请检查地址、密钥与模型'+(errText?'（'+errText.slice(0,80)+'）':''));
+    }
+    const json=await res.json();
+    if(!payload){
+      if(gemini && Array.isArray(json?.models)){
+        return {data:json.models.map(m=>({id:String(m.name||'').replace(/^models\//,'')}))};
+      }
+      return json;
+    }
+    const raw=gemini
+      ? (json?.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('')
+      : json?.choices?.[0]?.message?.content;
+    const parsed=extractJsonObject(raw);
+    if(parsed)return parsed;
     throw Error('模型未返回完整 JSON，请重新生成');
-  }finally{clearTimeout(timer)}
+  }catch(e){
+    if(timedOut)throw Error('请求超时（已等待 180 秒），请重试或切换响应更快的模型');
+    if(e && (e.name==='AbortError'||/aborted/i.test(String(e.message||''))))throw Error('请求已取消，请重新点击生成');
+    throw e;
+  }finally{clearTimeout(timer);if(request===ctrl)request=null}
 }
 async function loadModels(){
   const list=$('#modelList'),box=$('#msg');
@@ -1502,7 +1606,7 @@ function doPick(o,source){
     set(11, areas[11], ()=>{ p.quote = o.quote.trim().slice(0, 70); });
   }
   if(!changes.length) throw Error('返回内容没有可应用的授权项目');
-  p.mode=source; p.why=String(o.why||('已调整：'+changes.join('、'))).slice(0,220);
+  p.mode=source; p.why=String(o.why||('已调整：'+changes.join('、'))).slice(0,220); p.arrangedAt=Date.now();
   undoLook=copy(temp); temp=p; selected=0; preview(); showReason();
 }
 function localPick(){

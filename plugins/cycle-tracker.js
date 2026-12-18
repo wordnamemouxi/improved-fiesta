@@ -58,6 +58,11 @@
     };
 
     function pad2(n) { return String(n).padStart(2, '0'); }
+    function escHtml(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
     function formatDate(d) {
         const dt = d instanceof Date ? d : new Date(d);
         return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
@@ -465,7 +470,7 @@
             }
         }
 
-        const tagRule = `[生理期静默记录规则] 以上仅作自然知情背景，按人设自然关心或体现，勿机械复读。仅当对话中明确提到某方刚刚来月经/经期结束或流露出明确今日心情时，在回复最末尾附隐藏标记（前端自动隐藏，正文勿提标记）：[CYCLE_EVENT:user|char:start|end] [CYCLE_MOOD:user|char:简短心情词] [CYCLE_FLOW:user|char:少量|中等|较多]`;
+        const tagRule = `[生理期静默记录规则] 以上仅作自然知情背景，按人设自然关心或体现，勿机械复读。当主聊天中触发或明确提到某方刚刚来月经/经期结束、今日经量变化或明显今日心情时，请在回复最末尾附隐藏标记，系统会自动生成并写入双人日历（前端自动隐藏，正文勿提标记）：[CYCLE_EVENT:user|char:start|end] [CYCLE_FLOW:user|char:少量|中等|较多] [CYCLE_MOOD:user|char:简短心情词]`;
         lines.push(tagRule);
         return lines.join('\n');
     }
@@ -486,9 +491,14 @@
             if (action === 'start') {
                 const changed = startPeriod(who, charId, today);
                 const st = getCycleStatus(getProfile(who, charId), today);
+                let flowExtra = '';
+                if (who === 'char') {
+                    const f = ensureAiTodayFlow(charId, today);
+                    if (f) flowExtra = `，今日经量：${f}`;
+                }
                 debugNotes.push(changed
-                    ? `已记录${label}经期开始（第${st.day}天，预计${formatShortMd(st.expectedEndMin)}–${formatShortMd(st.expectedEndMax)}结束）`
-                    : `${label}已在经期第${st.day}天`);
+                    ? `已记录${label}经期开始（第${st.day}天${flowExtra}，预计${formatShortMd(st.expectedEndMin)}–${formatShortMd(st.expectedEndMax)}结束）`
+                    : `${label}已在经期第${st.day}天${flowExtra}`);
             } else {
                 const changed = endPeriod(who, charId, today);
                 if (changed) debugNotes.push(`已记录${label}本次经期结束（${formatShortMd(today)}）`);
@@ -614,7 +624,8 @@
         let generated = null;
         if (api) {
             try {
-                const endpoint = api.url.replace(/\/+$/, '') + '/chat/completions';
+                const cleanBase = api.url.replace(/\/+$/, '');
+                const endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
                 const sys = '你是角色生理期档案生成器。请结合角色人设与近期聊天里的饮食/作息/身体状态，自然生成TA的平均周期、经期天数范围和最近2次已确认历史经期（允许轻微波动不完全准时）。只返回纯JSON，不要Markdown代码块：{"cycleLength":28,"periodMin":4,"periodMax":6,"periods":[{"start":"YYYY-MM-DD","end":"YYYY-MM-DD"},{"start":"YYYY-MM-DD","end":"YYYY-MM-DD或null"}],"note":"一句简短说明"}';
                 const userPrompt = `今天日期：${today}\n角色名：${charName}\n近期聊天片段：\n${recentSnippets || '（暂无）'}`;
                 const resp = await fetch(endpoint, {
@@ -907,9 +918,9 @@
               <div class="mc-field-row"><span>经期天数范围</span><div style="display:flex;align-items:center;gap:6px;"><input id="mc-pmin" type="number" min="1" max="12" value="${prof.periodMin}" style="width:56px;"><span>至</span><input id="mc-pmax" type="number" min="1" max="14" value="${prof.periodMax}" style="width:56px;"><span>天</span></div></div>
               <div style="font-size:13px;font-weight:600;margin:10px 0 4px;">独立副 API（留空自动复用音乐副 API）</div>
               <div class="mc-field-row"><label><input id="mc-sub-en" type="checkbox" ${state.subApi.enabled ? 'checked' : ''}> 启用独立副 API</label></div>
-              <input id="mc-sub-url" type="text" placeholder="Base URL (如 https://.../v1)" value="${state.subApi.url || ''}" style="width:100%;margin-bottom:6px;">
-              <input id="mc-sub-key" type="password" placeholder="API Key" value="${state.subApi.key || ''}" style="width:100%;margin-bottom:6px;">
-              <input id="mc-sub-model" type="text" placeholder="Model 名称" value="${state.subApi.model || ''}" style="width:100%;margin-bottom:8px;">
+              <input id="mc-sub-url" type="text" placeholder="Base URL (如 https://.../v1)" value="${escHtml(state.subApi.url || '')}" style="width:100%;margin-bottom:6px;">
+              <input id="mc-sub-key" type="password" placeholder="API Key" value="${escHtml(state.subApi.key || '')}" style="width:100%;margin-bottom:6px;">
+              <input id="mc-sub-model" type="text" placeholder="Model 名称" value="${escHtml(state.subApi.model || '')}" style="width:100%;margin-bottom:8px;">
               <button class="mc-btn-pri" id="mc-save-cfg" type="button" style="width:100%;">保存周期与副 API 设置</button>
             </div>` : ''}
 
@@ -934,13 +945,13 @@
               <div class="mc-dual">
                 <div class="mc-mood-box">
                   <div style="font-size:10.5px;color:#a29993;">我的心情</div>
-                  <div style="font-size:13px;font-weight:600;margin:3px 0;">${uRec.mood || '未记录'}</div>
-                  <div style="font-size:11px;color:#6f6661;line-height:1.4;">${uRec.note || '点下方标签或写一句'}</div>
+                  <div style="font-size:13px;font-weight:600;margin:3px 0;">${escHtml(uRec.mood) || '未记录'}</div>
+                  <div style="font-size:11px;color:#6f6661;line-height:1.4;">${escHtml(uRec.note) || '点下方标签或写一句'}</div>
                 </div>
                 <div class="mc-mood-box">
                   <div style="font-size:10.5px;color:#a29993;">TA 的心情</div>
-                  <div style="font-size:13px;font-weight:600;margin:3px 0;">${cRec.mood || '未记录'}</div>
-                  <div style="font-size:11px;color:#6f6661;line-height:1.4;">${cRec.note || '可点下方让 TA 记一条'}</div>
+                  <div style="font-size:13px;font-weight:600;margin:3px 0;">${escHtml(cRec.mood) || '未记录'}</div>
+                  <div style="font-size:11px;color:#6f6661;line-height:1.4;">${escHtml(cRec.note) || '可点下方让 TA 记一条'}</div>
                 </div>
               </div>
               ${selInPeriod ? `
@@ -954,7 +965,7 @@
                 ${MOOD_PRESETS.map(m => `<button class="mc-chip ${(who === 'user' ? uRec.mood : cRec.mood) === m ? 'on' : ''}" data-mood="${m}" type="button">${m}</button>`).join('')}
               </div>
               <div style="display:flex;gap:6px;margin-top:8px;">
-                <input id="mc-note-input" type="text" placeholder="补一句今日备注（可选）" value="${who === 'user' ? (uRec.note || '') : (cRec.note || '')}" style="flex:1;">
+                <input id="mc-note-input" type="text" placeholder="补一句今日备注（可选）" value="${escHtml(who === 'user' ? (uRec.note || '') : (cRec.note || ''))}" style="flex:1;">
                 <button class="mc-btn-sec" id="mc-save-note" type="button" style="padding:6px 10px;">记下</button>
               </div>
               <div class="mc-actions">

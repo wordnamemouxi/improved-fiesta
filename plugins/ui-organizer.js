@@ -195,7 +195,7 @@
                 <div style="flex:1;">
                   <div class="mr-num">IV · FOOD PICKER</div>
                   <div class="mr-title">选外卖 / 出去吃</div>
-                  <div class="mr-meta">${window.MouxiFoodPicker?.getSummaryMeta?.() || '聊天提到点外卖/出去吃无感触发 · 绝不碰付款'}</div>
+                  <div class="mr-meta" id="mr-food-summary"></div>
                 </div>
                 <span class="mr-pill">设置 ›</span>
               </button>
@@ -220,6 +220,7 @@
             else if (window.MouxiSharedMusic?.openSheet) window.MouxiSharedMusic.openSheet(cid);
             else document.getElementById('mm-chat-entry')?.click();
         });
+        el.querySelector('#mr-food-summary').textContent = window.MouxiFoodPicker?.getSummaryMeta?.() || '设置区域和预算';
         el.querySelector('#mr-go-food')?.addEventListener('click', () => {
             closeSpace();
             if (window.MouxiFoodPicker?.openSettingsModal) window.MouxiFoodPicker.openSettingsModal();
@@ -366,12 +367,12 @@
         }
         card.innerHTML = `
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                <span style="font-size:13.5px;font-weight:600;color:#272220;">生理期与心情同步</span>
+                <span style="font-size:13.5px;font-weight:600;color:#272220;">聊天中的日历</span>
                 <button id="mouxi-open-cycle-from-set" type="button" style="border:none;background:#f9eaee;color:#9e4b5e;border-radius:999px;padding:3px 9px;font-size:11px;cursor:pointer;">打开日历 ›</button>
             </div>
             <div style="display:flex;gap:14px;font-size:12px;color:#555;">
-                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-user-cb" ${cfg.syncUser ? 'checked' : ''}> 同步我的</label>
-                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-char-cb" ${cfg.syncChar ? 'checked' : ''}> 同步 TA 的</label>
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-user-cb" ${cfg.syncUser ? 'checked' : ''}> 让 TA 了解我的记录</label>
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-char-cb" ${cfg.syncChar ? 'checked' : ''}> 关联 TA 的日历</label>
             </div>`;
         card.querySelector('#mouxi-sync-user-cb').addEventListener('change', e => {
             window.MouxiCycleTracker.setCharSync(cid, { syncUser: e.target.checked });

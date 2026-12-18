@@ -563,7 +563,8 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
     const forwardedChatRegex = new RegExp(`<${chat.realName}转发的聊天记录>([\\s\\S]+?)<\\/${chat.realName}转发的聊天记录>`);
     
     const shopOrderMatchNew = content.match(shopOrderRegexNew);
-    const foodOrderMatch = content.match(/\[FOOD_ORDER:(takeout|dineout)\|([^\]]+)\]/);
+    const receiptText = v => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const foodOrderMatch = content.match(/[\[【]FOOD_ORDER[：:](takeout|dineout)[|｜]([^\]】]+)[\]】]/);
     const shopPayRequestMatch = content.match(shopPayRequestRegex);
     const callRecordMatch = content.match(callRecordRegex);
     const forwardedChatMatch = content.match(forwardedChatRegex);
@@ -747,7 +748,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
             // 已自提或普通订单：显示商品
             itemsHtml = items.map(item => `
                 <div class="receipt-item-row">
-                    <span class="receipt-item-name">${item.name}</span>
+                    <span class="receipt-item-name">${receiptText(item.name)}</span>
                     <span class="receipt-dots"></span>
                     <span class="receipt-item-qty">x${item.qty}</span>
                 </div>
@@ -765,7 +766,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
 
         let pickupCodeHtml = '';
         if (isPickup && !isPickedUp) {
-            pickupCodeHtml = `<div class="receipt-pickup-code">🔑 ${pickupCode}</div>`;
+            pickupCodeHtml = `<div class="receipt-pickup-code">🔑 ${receiptText(pickupCode)}</div>`;
         }
 
         bubbleElement.innerHTML = `
@@ -778,12 +779,12 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
                 ${itemsHtml}
             </div>
             <div class="receipt-total-section">
-                <span class="receipt-total-price">¥${totalPrice}</span>
+                <span class="receipt-total-price">¥${receiptText(totalPrice)}</span>
             </div>
             <div class="receipt-footer">
                 ${pickupCodeHtml}
                 <div class="receipt-delivery-info">
-                    <span>${isPickup ? '门店自提' : deliveryType}</span>
+                    <span>${receiptText(isPickup ? '门店自提' : deliveryType)}</span>
                     <span>${dateStr}</span>
                 </div>
             </div>
@@ -814,7 +815,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
         
         let itemsHtml = items.map(item => `
             <div class="receipt-item-row">
-                <span class="receipt-item-name">${item.name}</span>
+                <span class="receipt-item-name">${receiptText(item.name)}</span>
                 <span class="receipt-dots"></span>
                 <span class="receipt-item-qty">x${item.qty}</span>
             </div>
@@ -849,7 +850,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
                 ${itemsHtml}
             </div>
             <div class="receipt-total-section">
-                <span class="receipt-total-price">¥${totalPrice}</span>
+                <span class="receipt-total-price">¥${receiptText(totalPrice)}</span>
             </div>
             <div class="receipt-footer">
                 <div class="receipt-delivery-info">
@@ -2620,7 +2621,9 @@ function generatePrivateSystemPrompt(character, { legacyJournalInjection = true,
         
         if (character.shopInteractionEnabled) {
             prompt += `9.代付消息: [${character.realName}向${character.myName}发起了代付请求:金额|商品清单（如:小面包x1，矿泉水x1）]\n`;
-            prompt += `10.主动下单: [${character.realName}为${character.myName}下单了：配送方式|金额|商品清单（如:奶茶x1，矿泉水x1）]\n`;
+            if (!window.MouxiFoodPicker?.isAutoTriggerEnabled?.()) {
+                prompt += `10.主动下单: [${character.realName}为${character.myName}下单了：配送方式|金额|商品清单（如:奶茶x1，矿泉水x1）]\n`;
+            }
         }
         
         prompt += `11.状态更新: [${character.realName}更新状态为：新状态]\n`;
@@ -2752,11 +2755,13 @@ a) [${character.realName}同意了${character.myName}的代付请求]
 b) [${character.realName}拒绝了${character.myName}的代付请求]
 `;
     if (character.shopInteractionEnabled) {
-        prompt += `8. ✨重要✨ **商城互动**：你可以使用商城功能来增加互动乐趣。
-   a) **主动给我买东西**：当你想给我买东西时可以下单。格式：[${character.realName}为${character.myName}下单了：配送方式|金额|商品清单]。
+        prompt += `8. ✨重要✨ **商城互动**：你可以使用商城功能来增加互动乐趣。\n`;
+        if (!window.MouxiFoodPicker?.isAutoTriggerEnabled?.()) {
+            prompt += `   a) **主动给我买东西**：当你想给我买东西时可以下单。格式：[${character.realName}为${character.myName}下单了：配送方式|金额|商品清单]。
       - 配送方式可选：“即时配送”、“自提口令”。
-        - “自提口令”：你可以设置一个“自提口令”（用户可见）随订单一同发送，我输入指定的口令才能拿到商品。格式：[${character.realName}为${character.myName}下单了：自提口令: 你的口令|金额|商品清单]。口令不局限于数字，可以是短语/短句，但不超过8个字。
-   b) **求代付**：当你没钱了，或者想撒娇让我买单时，可以发起代付请求。格式：[${character.realName}向${character.myName}发起了代付请求:金额|商品清单]。
+        - “自提口令”：你可以设置一个“自提口令”（用户可见）随订单一同发送，我输入指定的口令才能拿到商品。格式：[${character.realName}为${character.myName}下单了：自提口令: 你的口令|金额|商品清单]。口令不局限于数字，可以是短语/短句，但不超过8个字。\n`;
+        }
+        prompt += `   b) **求代付**：当你没钱了，或者想撒娇让我买单时，可以发起代付请求。格式：[${character.realName}向${character.myName}发起了代付请求:金额|商品清单]。
    c) **直接送礼物**：[${character.realName}送来的礼物：xxx]。礼物不是只有特殊意义的时候才适合发送，适合场景：日常生活中的小惊喜、具有特殊意义的礼品、${character.realName}想给${character.myName}送礼物时。
    d) **转账**：[${character.realName}的转账：xxx元；备注：xxx]。\n`;
     } else {
@@ -2848,8 +2853,11 @@ o) 发起语音通话: [${character.realName}向${character.myName}发起了语�
     }
 
     if (character.shopInteractionEnabled) {
+        if (!window.MouxiFoodPicker?.isAutoTriggerEnabled?.()) {
+            outputFormats += `
+p) 主动下单: [${character.realName}为${character.myName}下单了：配送方式|金额|商品清单]`;
+        }
         outputFormats += `
-p) 主动下单: [${character.realName}为${character.myName}下单了：配送方式|金额|商品清单]
 q) 求代付: [${character.realName}向${character.myName}发起了代付请求:金额|商品清单]`;
     }
 
@@ -3825,9 +3833,10 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         }
         
         if (chatType === 'private') systemPrompt += peekWallet.chatContext(chat, historySlice);
-        if (chatType === 'private' && window.MouxiFoodPicker?.prepareChatContext) {
+        const foodRound = {};
+        if (!isBackground && chatType === 'private' && window.MouxiFoodPicker?.prepareChatContext) {
             try {
-                const foodCtx = await window.MouxiFoodPicker.prepareChatContext(chat, historySlice);
+                const foodCtx = await window.MouxiFoodPicker.prepareChatContext(chat, historySlice, foodRound);
                 if (foodCtx) systemPrompt += '\n' + foodCtx + '\n';
             } catch (e) { console.warn('[FoodPicker] prepareChatContext failed:', e); }
         }
@@ -3851,7 +3860,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             historySlice = historySlice.map(window.MouxiVoiceProsody.addToContext);
         }
         let voiceRawAudioMap = null;
-        if (voiceConfig?.sendRawAudio && window.VoiceInputPlugin?.getVoiceAudioPayloads) {
+        if (!isBackground && voiceConfig?.sendRawAudio && window.VoiceInputPlugin?.getVoiceAudioPayloads) {
             try {
                 voiceRawAudioMap = await window.VoiceInputPlugin.getVoiceAudioPayloads(historySlice, { provider });
             } catch (e) {
@@ -3860,10 +3869,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             }
         }
         const hasAttachedRawAudio = Boolean(voiceRawAudioMap && Object.keys(voiceRawAudioMap).length > 0);
-        if (hasAttachedRawAudio) {
-            systemPrompt += '\n[系统补充：用户最新发来的语音条已附带原始录音音频。你可以直接“听见”用户的声音，包括真实语气、情绪起伏、停顿、撒娇/委屈/开心等细节；如果用户在哼歌或唱歌，也能直接听出旋律、节奏、音准和唱得怎么样。请结合听到的真实声音自然回应，不要机械提及“我收到了音频文件”。]\n';
-        }
-
+        const audioHint = '仅当能够解析本条附带的录音时，才结合语音内容和语气回复。';
         if (provider === 'gemini') {
             let lastMsgTimeForAI = 0;
             let lastTimeMarkerForAI = 0;
@@ -3917,7 +3923,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
 
                 const attachedAudio = voiceRawAudioMap && msg.id ? voiceRawAudioMap[msg.id] : null;
                 if (attachedAudio && attachedAudio.base64) {
-                    parts.push({inline_data: {mime_type: attachedAudio.mimeType || 'audio/wav', data: attachedAudio.base64}});
+                    parts.push({text:audioHint}, {inline_data: {mime_type: attachedAudio.mimeType || 'audio/wav', data: attachedAudio.base64}});
                 }
 
                 return {role, parts};
@@ -3983,6 +3989,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                     }
                     
                     if (lastUserIndex !== -1) {
+                        while (hasAttachedRawAudio && lastUserIndex > 0 && contents[lastUserIndex-1].role === 'user') lastUserIndex--;
                         historyContents = contents.slice(0, lastUserIndex);
                         lastUserContent = contents.slice(lastUserIndex); // 包含最后一条用户消息及其后的系统通知等
                     } else {
@@ -4110,7 +4117,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                            content = [{type: 'text', text: content}];
                        }
                        if (Array.isArray(content)) {
-                           content.push({type: 'input_audio', input_audio: {data: attachedAudio.base64, format: attachedAudio.format || 'wav'}});
+                           content.push({type:'text', text:audioHint}, {type: 'input_audio', input_audio: {data: attachedAudio.base64, format: attachedAudio.format || 'wav'}});
                        }
                    }
                    
@@ -4150,6 +4157,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                 }
 
                 // 提取历史记录（跳过第一个 system 消息，且不包含最后一条用户消息）
+                while (hasAttachedRawAudio && lastUserIndex > 0 && messages[lastUserIndex-1].role === 'user') lastUserIndex--;
                 const endIndex = lastUserIndex !== -1 ? lastUserIndex : messages.length;
                 for (let i = 1; i < endIndex; i++) {
                     const msg = messages[i];
@@ -4304,7 +4312,8 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             ? logText.replace(preparedMemory.text.trim(), '【已附加长期记忆】') : logText);
         }
 
-        const endpoint = (provider === 'gemini') ? `${url}/v1beta/models/${model}:streamGenerateContent?key=${getRandomValue(key)}` : `${url}/v1/chat/completions`;
+        const apiBase = url.trim().replace(/\/+$/, '').replace(/\/v1(beta)?$/, '');
+        const endpoint = (provider === 'gemini') ? `${apiBase}/v1beta/models/${model}:${streamEnabled ? 'streamGenerateContent' : 'generateContent'}?key=${encodeURIComponent(getRandomValue(key))}` : `${apiBase}/v1/chat/completions`;
         const headers = (provider === 'gemini') ? {'Content-Type': 'application/json'} : {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${key}`
@@ -4327,18 +4336,19 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             if (Array.isArray(requestBody.contents)) {
                 requestBody.contents.forEach(c => {
                     if (Array.isArray(c.parts)) {
-                        c.parts = c.parts.filter(p => !(p && p.inline_data && String(p.inline_data.mime_type || '').startsWith('audio/')));
+                        c.parts = c.parts.filter(p => p?.text !== audioHint && !(p && p.inline_data && String(p.inline_data.mime_type || '').startsWith('audio/')));
                     }
                 });
             }
             if (Array.isArray(requestBody.messages)) {
                 requestBody.messages.forEach(m => {
                     if (Array.isArray(m.content)) {
-                        m.content = m.content.filter(p => !(p && p.type === 'input_audio'));
+                        m.content = m.content.filter(p => p?.text !== audioHint && !(p && p.type === 'input_audio'));
                         if (m.content.length === 1 && m.content[0].type === 'text') m.content = m.content[0].text;
                     }
                 });
             }
+            if (callGuard && !await callGuard()) return;
             try{response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(requestBody)});}
             catch(error){failedHttp=true;throw error;}
         }
@@ -4352,7 +4362,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         
         let completed;
         if (streamEnabled) {
-            completed = await processStream(response, chat, provider, chatId, chatType, isBackground, callGuard);
+            completed = await processStream(response, chat, provider, chatId, chatType, isBackground, callGuard, foodRound);
         } else {
             let result;
             try {
@@ -4380,7 +4390,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
             
             if (callGuard && !await callGuard()) return;
-            await handleAiReplyContent(fullResponse, chat, chatId, chatType, isBackground, callGuard);
+            await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, chatId, chatType, isBackground, callGuard);
             completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
         }
         try {
@@ -4427,7 +4437,7 @@ async function getAiReply(chatId, chatType, isBackground = false) {
     }
 }
 
-async function processStream(response, chat, apiType, targetChatId, targetChatType, isBackground = false, callGuard) {
+async function processStream(response, chat, apiType, targetChatId, targetChatType, isBackground = false, callGuard, foodRound) {
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let fullResponse = "", nativeReasoning = "", accumulatedChunk = "", usage = null;
     for (; ;) {
@@ -4473,7 +4483,7 @@ async function processStream(response, chat, apiType, targetChatId, targetChatTy
     }
     fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
     if (callGuard && !await callGuard()) return;
-    await handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
+    await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
     return { usage, estimatedOutput: countTextTokens(fullResponse) };
 }
 

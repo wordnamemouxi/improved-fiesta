@@ -317,6 +317,7 @@
         const clean = (text || '').trim();
         if (!clean || !target) return;
         const chat = findVoiceChat(target);
+        if(target.type==='private'&&window.__mouxiFriendVerify?.interceptSend(chat))return false;
         if (!voiceArchive(chat, target)) throw new Error('原录音存档不存在，无法写入');
 
         if (cfg.sendAsText) {

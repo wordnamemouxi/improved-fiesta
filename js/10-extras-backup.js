@@ -9765,6 +9765,7 @@ const VideoCallModule = {
             return;
         }
 
+        if(chatType==='private'&&window.__mouxiFriendVerify?.interceptSend(chat))return;
         this.hideCallTypeModal();
         this.state.callType = type;
         this.state.isCallActive = true;

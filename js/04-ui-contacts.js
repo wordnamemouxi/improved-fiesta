@@ -1843,21 +1843,13 @@ function handleChatListLongPress(chatId, chatType, x, y) {
             }
         },
         {
-            label: '删除聊天',
+            label: chatType==='private'?'删除好友':'删除群聊',
             danger: true,
             action: async () => {
-                const memoryNotice = chatType === 'private' ? '该角色的长期记忆、图片素材和小剧场记录也会删除。' : '';
-                if (confirm(`确定要删除与“${itemName}”的聊天记录吗？${memoryNotice}此操作不可恢复。`)) {
-                    if (chatType === 'private') {
-                        await dexieDB.transaction('rw', dexieDB.tables, async () => {
-                            await memoryRepository.deleteCharacter(chatId);
-                            await window.MiniTheater.prune();
-                        });
-                        db.characters = db.characters.filter(c => c.id !== chatId);
-                    } else {
-                        await dexieDB.groups.delete(chatId);
-                        db.groups = db.groups.filter(g => g.id !== chatId);
-                    }
+                if(chatType==='private')return window.__mouxiFriendVerify?.removeFriend(chatId);
+                if(confirm('确定删除该群聊？')){
+                    await dexieDB.groups.delete(chatId);
+                    db.groups=db.groups.filter(g=>g.id!==chatId);
                     renderChatList();
                     showToast('聊天已删除');
                 }
@@ -2005,14 +1997,14 @@ function renderChatList() {
         const previous=chatListRowStates.get(li);
         if(!previous||state.some((value,i)=>value!==previous[i])) {
         li.innerHTML = `
-            <img src="${chat.avatar}" alt="${itemName}" class="chat-avatar ${avatarClass}" decoding="async">
+            <img alt="" class="chat-avatar ${avatarClass}" decoding="async">
             <div class="item-details">
                 <div class="item-details-row" style="justify-content: flex-start; align-items: center;">
-                    <div class="item-name">${itemName}</div>
+                    <div class="item-name"></div>
                     ${pinBadgeHTML}
                 </div>
                 <div class="item-preview-wrapper">
-                    <div class="item-preview">${lastMessageText}</div>
+                    <div class="item-preview"></div>
                 </div>
             </div>
             <div class="item-meta-container">
@@ -2020,6 +2012,10 @@ function renderChatList() {
                 <span class="unread-badge ${unreadClass}">${unreadText}</span>
             </div>`;
 
+        li.querySelector('.chat-avatar').src=chat.avatar||'';
+        li.querySelector('.chat-avatar').alt=itemName;
+        li.querySelector('.item-name').textContent=itemName;
+        li.querySelector('.item-preview').textContent=lastMessageText;
         chatListRowStates.set(li,state);
         }
         if(li!==position) chatListContainer.insertBefore(li,position);
@@ -2086,12 +2082,16 @@ function setupAddCharModal() {
                 lastTriggerTime: 0
             }
        };
+        const first=document.getElementById('create-first-friend').checked;
+        if(first)newChar.friendState={first:true,status:'initial'};
         db.characters.push(newChar);
         await saveData();
         renderChatList();
         document.getElementById('add-char-modal').classList.remove('visible');
         showToast(`角色“${newChar.remarkName}”创建成功！`);
-        promptForBackupIfNeeded('new_char');
+        renderContactList();
+        if(first)window.__mouxiFriendVerify.openApply(newChar.id);
+        else promptForBackupIfNeeded('new_char');
     });
 }
 
@@ -2582,7 +2582,7 @@ function showCharacterCardExport(character) {
     dialog.showModal();
 }
 
-async function createCharacterFromData(data, avatar, { includeMemory = true, packageExtras = null } = {}) {
+async function createCharacterFromData(data, avatar, { first=false, includeMemory = true, packageExtras = null } = {}) {
     const charData = data.data || data;
 
     if (!charData || !charData.name) {
@@ -2981,6 +2981,8 @@ async function createCharacterFromData(data, avatar, { includeMemory = true, pac
 
     const addedBooks = new Set(db.worldBooks.slice(bookCount));
     const addedStickerSet = new Set(addedStickers);
+    delete newChar.friendState;
+    if(first)newChar.friendState={first:true,status:'initial'};
     db.characters.push(newChar);
     try {
         await dexieDB.transaction('rw', dexieDB.tables, async () => {
@@ -3009,7 +3011,9 @@ async function createCharacterFromData(data, avatar, { includeMemory = true, pac
         throw error;
     }
     renderChatList();
+    renderContactList();
     showToast(`角色“${newChar.remarkName}”导入成功！`);
+    if(first)window.__mouxiFriendVerify.openApply(newChar.id);
 }
 
 function setupImportConfirmModal() {
@@ -3042,7 +3046,7 @@ function setupImportConfirmModal() {
         cancelBtn.disabled = true;
         try {
             await createCharacterFromData(pendingImportData.data, pendingImportData.avatar,
-                { includeMemory: includeMemory.checked, packageExtras: pendingImportData.packageExtras || null });
+                { first:document.getElementById("import-first-friend").checked, includeMemory: includeMemory.checked, packageExtras: pendingImportData.packageExtras || null });
             modal.classList.remove('visible');
             pendingImportData = null;
         } catch (error) {
@@ -3061,6 +3065,7 @@ function setupImportConfirmModal() {
 }
 
 function showImportConfirmModal(data, avatar, packageExtras = null) {
+    document.getElementById('import-first-friend').checked=false;
     const modal = document.getElementById('import-confirm-modal');
     const nameInput = document.getElementById('import-char-name');
     const includeMemory = document.getElementById('import-char-memory');

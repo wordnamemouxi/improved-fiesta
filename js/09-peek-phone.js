@@ -488,6 +488,14 @@ function renderMomentsScreen() {
     const char = db.characters.find(c => c.id === currentChatId);
     if (!char) return;
 
+    if(char.friendState&&(char.friendState.perm==='chat_only'||char.friendState.hideTheirs||!window.__mouxiFriendVerify?.isFriend(char))){
+        document.getElementById('moments-cover-img').removeAttribute('src');
+        document.getElementById('moments-user-avatar').removeAttribute('src');
+        document.getElementById('moments-user-name').textContent='';
+        document.getElementById('moments-user-signature').textContent='';
+        document.getElementById('moments-feed-container').textContent='朋友权限已限制查看';
+        return;
+    }
     // 渲染封面和用户信息
     const coverImg = document.getElementById('moments-cover-img');
     const userAvatar = document.getElementById('moments-user-avatar');
@@ -633,6 +641,7 @@ function formatMomentTime(timestamp) {
 
 async function toggleMomentLike(momentId) {
     const char = db.characters.find(c => c.id === currentChatId);
+    if(char?.friendState&&(char.friendState.perm==='chat_only'||char.friendState.hideMine||char.friendState.hideTheirs||!window.__mouxiFriendVerify?.isFriend(char)))return showToast('朋友权限已限制动态互动');
     if (!char || !char.moments) return;
 
     const moment = char.moments.find(m => m.id === momentId);
@@ -736,6 +745,7 @@ async function deleteMomentComment(momentId, commentId) {
 
 async function addMomentComment(momentId, text, replyTo = null) {
     const char = db.characters.find(c => c.id === currentChatId);
+    if(char?.friendState&&(char.friendState.perm==='chat_only'||char.friendState.hideMine||char.friendState.hideTheirs||!window.__mouxiFriendVerify?.isFriend(char)))return showToast('朋友权限已限制动态互动');
     if (!char || !char.moments) return;
 
     const moment = char.moments.find(m => m.id === momentId);

@@ -304,7 +304,7 @@ function showGlobalRescuePanel() {
 }
 
 // 私聊首次打开「查手机／动态」时再下载，下载后复用同一个模块。
-const PEEK_SCRIPT_URL = './js/09-peek-phone.js?v=20261121';
+const PEEK_SCRIPT_URL = './js/09-peek-phone.js?v=20261219-03';
 const PEEK_SCRIPT_BYTES = 9157168;
 const PEEK_MODULE_CACHE = 'mouxi-peek-module-v1';
 let peekFeatureLoad = null;

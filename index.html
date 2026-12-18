@@ -15851,6 +15851,7 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
                     <label for="my-name-for-char">我的姓名</label><input type="text" id="my-name-for-char"
                                                                          placeholder="你希望Ta如何称呼你" required>
                 </div>
+                <label style="display:flex;align-items:center;gap:8px;margin:12px 0;font-size:14px"><input type="checkbox" style="width:auto;margin:0" id="create-first-friend">初次加好友（需发送验证）</label>
                 <button type="submit" class="btn btn-primary">创建</button>
                 <button type="button" id="one-click-import-char-btn" class="btn btn-secondary" style="margin-top: 8px; width: 100%;">一键导入角色卡 (ZIP / JSON / PNG)</button>
             </form>
@@ -15868,6 +15869,7 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
                     <p style="font-size: 12px; color: #888; margin-top: 5px;">这是系统识别角色的唯一标识，创建后不可修改，请谨慎确认。</p>
                 </div>
                 <p id="import-char-wb-info" style="font-size: 12px; color: #4b7bec; margin: 8px 0 0; line-height: 1.5; display: none;"></p>
+                <label style="display:flex;align-items:center;gap:8px;margin:12px 0;font-size:14px"><input type="checkbox" style="width:auto;margin:0" id="import-first-friend">初次加好友（需发送验证）</label>
                 <label hidden><input type="checkbox" id="import-char-memory"> 同时导入角色卡内的长期记忆</label>
                 <div style="display: flex; gap: 10px; margin-top: 20px;">
                     <button type="submit" class="btn btn-primary" style="flex: 1;">确认导入</button>
@@ -17454,12 +17456,12 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 
 
 <!-- [2. 核心交互层] -->
-<script src="./js/04-ui-contacts.js?v=20261204-0122"></script>       <!-- UI交互：界面切换、主屏幕逻辑、右键菜单 -->
+<script src="./js/04-ui-contacts.js?v=20261219-03"></script>       <!-- UI交互：界面切换、主屏幕逻辑、右键菜单 -->
 <!-- Chat Modules -->
 
 
 <script src="./js/16-request-diagnostics.js?v=20261204-0122"></script>
-<script src="./js/05-chat-ai.js?v=20261219-01"></script>
+<script src="./js/05-chat-ai.js?v=20261219-03"></script>
 
     
     
@@ -17468,14 +17470,14 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 
 
      <!-- 聊天核心入口 -->
-<script src="./js/06-group-templates.js?v=20261121"></script> <!-- 群聊系统：群聊管理、设置、Prompt生成 -->
+<script src="./js/06-group-templates.js?v=20261219-03"></script> <!-- 群聊系统：群聊管理、设置、Prompt生成 -->
  <!-- 联系人：好友列表、名片 -->
  <!-- 聊天室HTML注入 -->
  <!-- 聊天设置HTML注入 -->
  <!-- 群聊设置HTML注入 -->
  <!-- 我的档案HTML注入 -->
  <!-- 商城HTML注入 -->
-<script src="./js/07-settings-presets.js?v=20261121"></script> <!-- 聊天设置与管理 -->
+<script src="./js/07-settings-presets.js?v=20261219-03"></script> <!-- 聊天设置与管理 -->
  <!-- 跨平台持续运行增强 -->
  <!-- API 设置与预设 -->
  <!-- 预设管理 (气泡、人设等) -->
@@ -17487,7 +17489,7 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 <script src="./js/08-wallet.js?v=20261121"></script>
 
 
-<script src="./js/10-extras-backup.js?v=20261201-call-theater"></script>   <!-- 回忆日记生成 -->
+<script src="./js/10-extras-backup.js?v=20261219-03"></script>   <!-- 回忆日记生成 -->
  <!-- 存储空间HTML注入 -->
    <!-- 存储空间分析图表 -->
    <!-- 桌面小组件设置 -->
@@ -17524,8 +17526,8 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
 <script src="./js/14-call-continuity.js?v=20261201"></script>
 <script src="./js/15-theater-reader.js?v=20261202-pixel"></script>
 <script src="./js/13-mini-theater.js?v=20261218-022"></script>
-<script src="./js/12-main.js?v=20261201-call-theater"></script>     <!-- 主入口：初始化(init)、全局事件监听 -->
-    <script src="./plugins/avatar-poke.js?v=20261201-call-theater"></script>
+<script src="./js/12-main.js?v=20261219-03"></script>     <!-- 主入口：初始化(init)、全局事件监听 -->
+    <script src="./plugins/avatar-poke.js?v=20261219-03"></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
@@ -17539,12 +17541,13 @@ body.dark-mode #mini-theater-screen, .dark-mode #mini-theater-screen {
     <script src="./plugins/smart-auto-reply.js?v=20261201-call-theater"></script>
     <script src="./plugins/voice-tts.js?v=20261124-voice-settings"></script>
     <script src="./plugins/voice-prosody.js?v=20261201"></script>
-    <script src="./plugins/voice-input.js?v=20261218-025"></script>
+    <script src="./plugins/voice-input.js?v=20261219-03"></script>
     <script src="./plugins/system-schedule.js?v=20261216-0123"></script>
     <script src="./plugins/shared-music.js?v=20261218-025g"></script>
     <script src="./plugins/cycle-tracker.js?v=20261218-025"></script>
     <script src="./plugins/food-picker.js?v=20261218-025j"></script>
-    <script src="./plugins/our-days.js?v=20261219-01"></script>
+    <script src="./plugins/our-days.js?v=20261219-03"></script>
     <script src="./plugins/ui-organizer.js?v=20261219-01"></script>
+    <script src="./plugins/wechat-friend-verify.js?v=20261219-03"></script>
 </body>
 </html>

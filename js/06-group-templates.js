@@ -1721,7 +1721,7 @@ function renderContactList() {
 
     // 按名称排序
     const sortedContacts = [...allContacts].sort((a, b) => {
-        return (a.remarkName || a.realName).localeCompare(b.remarkName || b.realName);
+        return Number(!!b.friendState?.starred)-Number(!!a.friendState?.starred)||(a.remarkName || a.realName).localeCompare(b.remarkName || b.realName);
     });
 
     sortedContacts.forEach(char => {
@@ -1730,18 +1730,13 @@ function renderContactList() {
         
         const statusText = char.status || (char.persona ? char.persona.substring(0, 20) + '...' : '');
 
-        li.innerHTML = `
-            <img src="${char.avatar}" alt="${char.remarkName}" class="profile-avatar squircle">
-            <div class="profile-info">
-                <div class="profile-name">${char.remarkName}</div>
-                <div class="profile-status">${statusText}</div>
-            </div>
-        `;
-        
-        li.addEventListener('click', () => {
-            openProfileCard(char.id);
-        });
-
+        li.dataset.charId=char.id;
+        li.innerHTML='<img class="profile-avatar squircle" alt=""><div class="profile-info"><div class="profile-name"></div><div class="profile-status"></div></div>';
+        li.querySelector('img').src=char.avatar||'';
+        li.querySelector('.profile-name').textContent=(char.friendState?.starred?'★ ':'')+(char.remarkName||char.realName);
+        const state=char.friendState;
+        li.querySelector('.profile-status').textContent=state?.blocked?'已拉黑':state?.status&&state.status!=='friend'?'非好友 · '+(state.first?'首次验证':'朋友验证'):statusText;
+        li.addEventListener('click',()=>window.__mouxiFriendVerify?window.__mouxiFriendVerify.openProfile(char.id):openProfileCard(char.id));
         listContainer.appendChild(li);
     });
 }
@@ -2334,9 +2329,7 @@ const chatRoomHtml = `
                     <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
                     <span class="nav-badge" id="gossip-badge" style="display: none; top: -2px; right: -2px; width: 8px; height: 8px; padding: 0;"></span>
                 </button>
-                <button class="action-btn" id="chat-settings-btn" title="设置">
-                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
-                </button>
+                <button class="action-btn" id="chat-settings-btn" title="聊天资料" aria-label="聊天资料"><span style="font-size:21px;font-weight:700">···</span></button>
             </div>
         </header>
         <header class="app-header" id="chat-room-header-select" style="display: none;">

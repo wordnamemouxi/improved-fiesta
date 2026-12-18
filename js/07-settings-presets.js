@@ -20,6 +20,7 @@ function setupChatSettings() {
     
     document.getElementById('chat-settings-btn').addEventListener('click', () => {
         if (currentChatType === 'private') {
+            if(window.__mouxiFriendVerify)return window.__mouxiFriendVerify.openProfile(currentChatId);
             loadSettingsToSidebar();
             switchScreen('chat-settings-screen');
         } else if (currentChatType === 'group') {
@@ -3948,6 +3949,7 @@ function handleStickerLongPress(stickerId) {
 }
 
 async function sendSticker(sticker) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     const dbSticker = db.myStickers.find(s => s.id === sticker.id);
     if (dbSticker) {
         dbSticker.lastUsedTime = Date.now();

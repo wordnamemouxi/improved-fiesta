@@ -292,6 +292,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 : `你${(chat.pokeText || '').trim() || `拍了拍 ${cName}`}`;
             const msgContent = `[系统动作：${displayLine}]`;
 
+            if(window.__mouxiFriendVerify?.interceptSend(chat))return;
             // 手机端触觉微震反馈（支持的设备生效）
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
                 try { navigator.vibrate([18, 35, 18]); } catch (e) {}

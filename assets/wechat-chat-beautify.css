@@ -1,0 +1,141 @@
+/* ===== 某昔专线 · 微信 8.0 主聊天界面独立美化包 =====
+ * 用法：打开任意角色的「聊天设置 → 开启自定义气泡 CSS」粘贴即可（也可贴进全局自定义 CSS）。
+ * 特性：
+ * 1. 仅美化聊天页与聊天列表，建议在全局 CSS 中按需启用；
+ * 2. 完整保留原有按钮位置（点击名字进专属空间、状态栏、偷看、底栏 + / 语音输入 / 表情 / 生成）；
+ * 3. 清空该角色聊天背景后即显示纯正微信 #EDEDED 灰底。
+ */
+
+#chat-room-screen {
+  background-color: #EDEDED !important;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif !important;
+}
+
+/* 顶部导航栏 */
+#chat-room-screen #chat-room-header-default {
+  background-color: #EDEDED !important;
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.08) !important;
+  padding: 10px 12px !important;
+  padding-top: max(10px, env(safe-area-inset-top)) !important;
+  color: #181818 !important;
+}
+#chat-room-screen #chat-room-title {
+  font-size: 17px !important;
+  font-weight: 600 !important;
+  color: #181818 !important;
+}
+#chat-room-screen #chat-room-header-default .back-btn,
+#chat-room-screen #chat-room-header-default .action-btn {
+  color: #181818 !important;
+}
+
+/* 头像：经典微信 40px 圆角方形 */
+#chat-room-screen .message-avatar {
+  width: 40px !important;
+  height: 40px !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+
+/* 聊天气泡（排除 HTML 气泡、图片、语音卡片） */
+#chat-room-screen .message-bubble:not(.html-bubble):not(.image-bubble):not(.voice-bubble):not(.bilingual-bubble):not(.debug-visible) {
+  color: #181818 !important;
+  border-radius: 6px !important;
+  padding: 9px 12px !important;
+  margin: 0 10px !important;
+  font-size: calc(16px * var(--app-font-scale, 1)) !important;
+  line-height: 1.45 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  border: none !important;
+  position: relative !important;
+}
+
+/* 我方微信绿气泡 + 右侧小三角 */
+#chat-room-screen .message-bubble.sent:not(.html-bubble):not(.image-bubble):not(.voice-bubble):not(.bilingual-bubble):not(.debug-visible) {
+  background-color: #95EC69 !important;
+  color: #181818 !important;
+}
+#chat-room-screen .message-bubble.sent:not(.html-bubble):not(.image-bubble):not(.voice-bubble):not(.bilingual-bubble):not(.debug-visible)::before {
+  content: "";
+  position: absolute;
+  right: -5px;
+  top: 14px;
+  width: 10px;
+  height: 10px;
+  background-color: #95EC69;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+/* 对方白色气泡 + 左侧小三角 */
+#chat-room-screen .message-bubble.received:not(.html-bubble):not(.image-bubble):not(.voice-bubble):not(.bilingual-bubble):not(.debug-visible) {
+  background-color: #FFFFFF !important;
+  color: #181818 !important;
+}
+#chat-room-screen .message-bubble.received:not(.html-bubble):not(.image-bubble):not(.voice-bubble):not(.bilingual-bubble):not(.debug-visible)::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: 14px;
+  width: 10px;
+  height: 10px;
+  background-color: #FFFFFF;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+/* 系统提示与时间 */
+#chat-room-screen .system-notification-bubble {
+  background-color: transparent !important;
+  color: #7F7F7F !important;
+  font-size: 12.5px !important;
+  line-height: 1.5 !important;
+  padding: 4px 16px !important;
+}
+
+/* 底部输入栏 */
+#chat-room-screen .message-input-area {
+  background-color: #F7F7F7 !important;
+  border-top: 0.5px solid rgba(0, 0, 0, 0.08) !important;
+  padding: 8px 10px !important;
+  gap: 8px !important;
+}
+#chat-room-screen .input-wrapper {
+  background-color: #FFFFFF !important;
+  border-radius: 6px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+#chat-room-screen #message-input {
+  color: #181818 !important;
+  font-size: 16px !important;
+  background: transparent !important;
+}
+#chat-room-screen #toggle-expansion-btn,
+#chat-room-screen #uwu-mic-input-btn,
+#chat-room-screen #get-reply-btn {
+  background-color: transparent !important;
+  color: #181818 !important;
+  box-shadow: none !important;
+}
+#chat-room-screen #send-message-btn {
+  background-color: #07C160 !important;
+  color: #FFFFFF !important;
+  border-radius: 5px !important;
+  font-weight: 500 !important;
+}
+
+body.dark-mode #chat-room-screen,body.dark-mode #chat-room-screen #chat-room-header-default,body.dark-mode #chat-room-screen .message-input-area{background-color:#161616!important}
+body.dark-mode #chat-room-screen :is(#chat-room-title,#chat-room-header-default .action-btn,#chat-room-header-default .back-btn,#message-input,#toggle-expansion-btn,#uwu-mic-input-btn,#get-reply-btn){color:#eee!important}
+body.dark-mode #chat-room-screen .input-wrapper{background-color:#292929!important}
+body.dark-mode #chat-room-screen .message-bubble.received:not(.html-bubble):not(.bilingual-bubble):not(.debug-visible):not(.image-bubble):not(.voice-bubble){background-color:#303030!important;color:#eee!important}
+body.dark-mode #chat-room-screen .message-bubble.received:not(.html-bubble):not(.bilingual-bubble):not(.debug-visible):not(.image-bubble):not(.voice-bubble)::before{background-color:#303030!important}
+
+#chat-list-screen .tab-item.active {background:transparent!important;color:#181818!important;border-bottom:2px solid currentColor!important;border-radius:0!important}
+#chat-list-screen .chat-item.pinned {background-color:#f2f2f2!important}
+body.dark-mode #chat-list-screen .tab-item.active {color:#eee!important}
+body.dark-mode #chat-list-screen .chat-item.pinned {background-color:#272727!important}

@@ -144,6 +144,7 @@ function loadMoreMessages() {
 }
 
 function createMessageBubbleElement(message, isContinuous = false) {
+    if(message.wxNotice&&window.__mouxiFriendVerify)return window.__mouxiFriendVerify.renderNotice(message);
     if(message.theaterReading === true){
         const wrapper=document.createElement('div');
         wrapper.dataset.id=message.id;
@@ -1164,6 +1165,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
 
 // 全局函数：处理代付响应
 window.sendPayResponse = async function(msgId, action) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     const chat = db.characters.find(c => c.id === currentChatId);
     if (!chat) return;
 
@@ -2691,7 +2693,7 @@ function generatePrivateSystemPrompt(character, { legacyJournalInjection = true,
         if (character.myName) {
             prompt = prompt.replace(/\{\{user\}\}/gi, character.myName);
         }
-        return prompt + (window.MouxiOurDays?.chatContext(character) || '');
+        return prompt + (window.__mouxiFriendVerify?.context(character)||'') + (window.MouxiOurDays?.chatContext(character) || '');
     }
 
     // UwU 版本提示词 (默认)
@@ -2905,7 +2907,7 @@ v) 更新签名：[${character.realName}更新了个性签名：xxx]。`;
         prompt = prompt.replace(/\{\{user\}\}/gi, character.myName);
     }
 
-    return prompt + (window.MouxiOurDays?.chatContext(character) || '');
+    return prompt + (window.__mouxiFriendVerify?.context(character)||'') + (window.MouxiOurDays?.chatContext(character) || '');
 }
 
 // 估算文本 Token 数的辅助函数
@@ -3650,6 +3652,7 @@ const HUMAN_RUN_PROMPT = `<角色活人运转>\n## [PSYCHOLOGY: HEXACO-SCHEMA-AC
 
 // 单角色轻量持久化：只同步并写入当前这 1 个角色/群聊到 IndexedDB，避免多角色并发时全库重写卡死主线程
 async function saveSingleChatFast(chat, chatType = 'private') {
+    if(chatType==='private'&&chat&&!db.characters.some(c=>c.id===chat.id))return;
     if (!chat || typeof dexieDB === 'undefined' || !dexieDB) {
         if (typeof saveData === 'function') return saveData();
         return;
@@ -3717,6 +3720,11 @@ async function getAiReply(chatId, chatType, isBackground = false, _foodOverride 
     const chat = (chatType === 'private') ? db.characters.find(c => c.id === chatId) : db.groups.find(g => g.id === chatId);
     if (!chat) return;
 
+    if(chatType==='private'&&window.__mouxiFriendVerify&&!window.__mouxiFriendVerify.isFriend(chat)){
+        if(!isBackground)window.__mouxiFriendVerify.interceptSend(chat);
+        return;
+    }
+    const jotArchive = chat.activeArchiveId;
     const apiConfig = resolveChatApiConfig(chat);
     
     let {url, key, model, provider, streamEnabled} = apiConfig;
@@ -4423,6 +4431,9 @@ async function getAiReply(chatId, chatType, isBackground = false, _foodOverride 
             });
         }
 
+        if (completed && chatType==='private' && chat.activeArchiveId===jotArchive && window.__mouxiFriendVerify?.isFriend(chat)) {
+            window.MouxiOurDays?.collectJot(chat).catch(()=>console.warn('本次随手记未生成'));
+        }
         if (completed && memorySettings?.enabled && memorySettings.autoOrganize) {
             memoryBatch.generate(chat, apiConfig, true).catch(error => {
                 if (memorySettings.debug) console.warn('长期记忆批量整理失败', error);
@@ -4572,6 +4583,7 @@ function normalizeThinkingEnvelope(fullResponse, nativeReasoning = '') {
 }
 
 async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground = false, callGuard) {
+    if(targetChatType==='private'&&window.__mouxiFriendVerify&&!window.__mouxiFriendVerify.isFriend(chat))return;
     if (callGuard && !await callGuard()) return;
     const rawResponse = fullResponse;
     let autoAirDropMessage;
@@ -5266,6 +5278,7 @@ function setupVoiceMessageSystem() {
 }
 
 function sendMyVoiceMessage(text) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     if (!text) return;
     document.getElementById('send-voice-modal').classList.remove('visible');
     setTimeout(() => {
@@ -5306,6 +5319,7 @@ function setupPhotoVideoSystem() {
 }
 
 function sendMyPhotoVideo(text) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     if (!text) return;
     document.getElementById('send-pv-modal').classList.remove('visible');
     setTimeout(() => {
@@ -5357,6 +5371,7 @@ function setupImageRecognition() {
 }
 
 async function sendImageForRecognition(base64Data) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     if (!base64Data || isGenerating) return;
     const chat = (currentChatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
     const myName = (currentChatType === 'private') ? chat.myName : chat.me.nickname;
@@ -5414,6 +5429,7 @@ function setupWalletSystem() {
 }
 
 function sendMyTransfer(amount, remark) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     document.getElementById('send-transfer-modal').classList.remove('visible');
     setTimeout(() => {
         const chat = (currentChatType === 'private') ? db.characters.find(c => c.id === currentChatId) : db.groups.find(g => g.id === currentChatId);
@@ -5513,6 +5529,7 @@ function setupGiftSystem() {
 }
 
 function sendMyGift(description) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     if (!description) return;
     document.getElementById('send-gift-modal').classList.remove('visible');
     setTimeout(() => {
@@ -5625,6 +5642,7 @@ function setupTimeSkipSystem() {
 }
 
 async function sendTimeSkipMessage(text) {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     if (!text) return;
     document.getElementById('time-skip-modal').classList.remove('visible');
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -7403,6 +7421,7 @@ function openChatRoom(chatId, type) {
         saveSingleChatFast(chat,type).catch(error=>console.warn('[Chat] unread save failed',error));
         renderChatList(); 
     }
+    currentChatId=chatId;currentChatType=type;
     const savedView = switchChatComposer(chat, type);
     exitMultiSelectMode();
     cancelMessageEdit();
@@ -7514,6 +7533,7 @@ function openChatRoom(chatId, type) {
 }
 
 async function sendMessage() {
+    if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     const text = messageInput.value.trim();
     if (!text) return;
     if (__uwuInFlightChatIds.has(toChatFlightKey(currentChatId)) || isGenerating) {

@@ -1250,6 +1250,8 @@ const PLUGIN_BACKUP_KEYS = {
     sharedMusicDb: 'sharedMusicState',
     systemScheduleLs: 'mouxi_system_schedule_v1',
     systemScheduleDb: 'systemScheduleState',
+    cycleTrackerLs: 'mouxi_cycle_tracker_v1',
+    cycleTrackerDb: 'cycleTrackerState',
     voiceKeys: ['uwu_voice_tts_config', 'uwu_voice_input_config']
 };
 
@@ -1293,6 +1295,25 @@ function mergeSharedMusicPreservingSecrets(incoming, current) {
     return next;
 }
 
+function stripCycleTrackerSecrets(stateObj) {
+    if (!isPlainPluginRecord(stateObj)) return null;
+    const copy = JSON.parse(JSON.stringify(stateObj));
+    if (isPlainPluginRecord(copy.subApi) && Object.prototype.hasOwnProperty.call(copy.subApi, 'key')) {
+        copy.subApi.key = '';
+    }
+    return copy;
+}
+
+function mergeCycleTrackerPreservingSecrets(incoming, current) {
+    const next = JSON.parse(JSON.stringify(incoming));
+    if (!isPlainPluginRecord(current) || !isPlainPluginRecord(current.subApi)) return next;
+    if (!isPlainPluginRecord(next.subApi)) next.subApi = {};
+    if ((!next.subApi.key || next.subApi.key === '[已移除凭证]') && typeof current.subApi.key === 'string' && current.subApi.key) {
+        next.subApi.key = current.subApi.key;
+    }
+    return next;
+}
+
 function mergeVoiceConfigPreservingSecrets(incoming, current) {
     const next = JSON.parse(JSON.stringify(incoming));
     if (!isPlainPluginRecord(current)) return next;
@@ -1332,9 +1353,18 @@ async function collectPluginBackupData() {
         }
     }
 
+    let cycleTracker = readPluginJsonFromLs(PLUGIN_BACKUP_KEYS.cycleTrackerLs);
+    if (!cycleTracker && typeof dexieDB !== 'undefined' && dexieDB.globalSettings) {
+        try {
+            const row = await dexieDB.globalSettings.get(PLUGIN_BACKUP_KEYS.cycleTrackerDb);
+            if (isPlainPluginRecord(row?.value)) cycleTracker = JSON.parse(JSON.stringify(row.value));
+        } catch (e) {}
+    }
+
     return {
         sharedMusic: sharedMusic || null,
         systemSchedule: systemSchedule || null,
+        cycleTracker: cycleTracker || null,
         voiceSettings: hasVoice ? voiceSettings : null
     };
 }
@@ -1346,9 +1376,11 @@ function normalizePluginBackupData(source) {
         : (isPlainPluginRecord(source.sharedMusicState) ? source.sharedMusicState : null);
     const systemSchedule = isPlainPluginRecord(raw.systemSchedule) ? raw.systemSchedule
         : (isPlainPluginRecord(source.systemScheduleState) ? source.systemScheduleState : null);
+    const cycleTracker = isPlainPluginRecord(raw.cycleTracker) ? raw.cycleTracker
+        : (isPlainPluginRecord(source.cycleTrackerState) ? source.cycleTrackerState : null);
     const voiceSettings = isPlainPluginRecord(raw.voiceSettings) ? raw.voiceSettings : null;
-    if (!sharedMusic && !systemSchedule && !voiceSettings) return null;
-    return { sharedMusic, systemSchedule, voiceSettings };
+    if (!sharedMusic && !systemSchedule && !cycleTracker && !voiceSettings) return null;
+    return { sharedMusic, systemSchedule, cycleTracker, voiceSettings };
 }
 
 function preparePluginGlobalSettingsRows(pluginData) {
@@ -1364,6 +1396,12 @@ function preparePluginGlobalSettingsRows(pluginData) {
         rows.push({
             key: PLUGIN_BACKUP_KEYS.systemScheduleDb,
             value: JSON.parse(JSON.stringify(pluginData.systemSchedule))
+        });
+    }
+    if (isPlainPluginRecord(pluginData.cycleTracker)) {
+        rows.push({
+            key: PLUGIN_BACKUP_KEYS.cycleTrackerDb,
+            value: stripCycleTrackerSecrets(pluginData.cycleTracker)
         });
     }
     return rows;
@@ -1386,6 +1424,16 @@ async function applyPluginLocalStorage(pluginData, { preserveSecrets = false } =
             localStorage.setItem(PLUGIN_BACKUP_KEYS.systemScheduleLs, JSON.stringify(pluginData.systemSchedule));
         } catch (e) { console.warn('恢复闹钟与日历 localStorage 失败:', e); }
         try { await window.MouxiSystemSchedule?.loadState?.(); } catch (e) {}
+    }
+    if (isPlainPluginRecord(pluginData.cycleTracker)) {
+        try {
+            const current = readPluginJsonFromLs(PLUGIN_BACKUP_KEYS.cycleTrackerLs);
+            const next = preserveSecrets
+                ? mergeCycleTrackerPreservingSecrets(pluginData.cycleTracker, current)
+                : JSON.parse(JSON.stringify(pluginData.cycleTracker));
+            localStorage.setItem(PLUGIN_BACKUP_KEYS.cycleTrackerLs, JSON.stringify(next));
+        } catch (e) { console.warn('恢复生理期与心情 localStorage 失败:', e); }
+        try { await window.MouxiCycleTracker?.loadState?.(); } catch (e) {}
     }
     if (isPlainPluginRecord(pluginData.voiceSettings)) {
         for (const key of PLUGIN_BACKUP_KEYS.voiceKeys) {
@@ -3602,7 +3650,7 @@ const backupSnapshot = (() => {
         'passphrase', 'oauth', 'bearer', 'jwt', 'gitcredential', 'stunlockuuid', 'stunlockname', 'stunlocktime']);
     const transient = new Set(['tempcache', 'runtimecache', 'runtimecheckpoint']);
     const scopeNames = new Set(['apisettings', 'apipresets', 'workshopsettings', 'workshopllmpresets', 'readerllmpresets',
-        'memoryapi', 'memoryapisettings', 'secondaryapi', 'musicapi', 'connection', 'authentication']);
+        'memoryapi', 'memoryapisettings', 'secondaryapi', 'musicapi', 'subapi', 'connection', 'authentication']);
     const connectionFields = new Set(['url', 'apiurl', 'baseurl', 'baseuri', 'endpoint', 'provider', 'apitype', 'model']);
     const secretField = (key, scoped) => {
         const name = normalize(key);
@@ -3712,6 +3760,22 @@ const backupSnapshot = (() => {
                 return;
             }
             localStorage.setItem(PLUGIN_BACKUP_KEYS.systemScheduleLs, JSON.stringify(value));
+        }
+    });
+
+    // Cycle tracker & dual mood calendar plugin (redacts subApi.key on cloud)
+    register('cycle-tracker', {
+        capture: () => readPluginAdapterJson(PLUGIN_BACKUP_KEYS.cycleTrackerLs, '生理期与心情'),
+        validate: value => value === null || record(value),
+        apply: (value, { localFull = false } = {}) => {
+            if (value === null) {
+                if (localFull) localStorage.removeItem(PLUGIN_BACKUP_KEYS.cycleTrackerLs);
+                return;
+            }
+            const next = localFull
+                ? value
+                : localFields(value, readPluginAdapterJson(PLUGIN_BACKUP_KEYS.cycleTrackerLs, '生理期与心情'), { scoped: true, merge: true });
+            localStorage.setItem(PLUGIN_BACKUP_KEYS.cycleTrackerLs, JSON.stringify(next));
         }
     });
 
@@ -5258,7 +5322,7 @@ async function importBackupData(data, { github = false } = {}) {
         await dexieDB.transaction('rw', dexieDB.tables, async () => {
             const preservedPluginRows = [];
             if (!github && dexieDB.globalSettings) {
-                const preserveKeys = [PLUGIN_BACKUP_KEYS.sharedMusicDb, PLUGIN_BACKUP_KEYS.systemScheduleDb]
+                const preserveKeys = [PLUGIN_BACKUP_KEYS.sharedMusicDb, PLUGIN_BACKUP_KEYS.systemScheduleDb, PLUGIN_BACKUP_KEYS.cycleTrackerDb]
                     .filter(k => !pluginSettingRows.some(r => r.key === k));
                 if (preserveKeys.length) {
                     const existing = await dexieDB.globalSettings.bulkGet(preserveKeys);

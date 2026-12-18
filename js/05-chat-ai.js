@@ -3698,7 +3698,8 @@ function showChatGeneratingPopup(chatId, chatType) {
 }
 
 // AI 交互逻辑
-async function getAiReply(chatId, chatType, isBackground = false) {
+async function getAiReply(chatId, chatType, isBackground = false, _foodOverride = null) {
+    let deferredFoodRetryRound = null;
     const __chatFlightKey = toChatFlightKey(chatId);
     if (__uwuInFlightChatIds.has(__chatFlightKey) || (isGenerating && !isBackground && toChatFlightKey(currentChatId) === __chatFlightKey)) {
         if (!isBackground) showChatGeneratingPopup(chatId, chatType);
@@ -3833,10 +3834,12 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         }
         
         if (chatType === 'private') systemPrompt += peekWallet.chatContext(chat, historySlice);
-        const foodRound = {};
+        const foodRound = _foodOverride || {};
         if (!isBackground && chatType === 'private' && window.MouxiFoodPicker?.prepareChatContext) {
             try {
-                const foodCtx = await window.MouxiFoodPicker.prepareChatContext(chat, historySlice, foodRound);
+                const foodCtx = _foodOverride && window.MouxiFoodPicker?.buildContextFromRound
+                    ? window.MouxiFoodPicker.buildContextFromRound(_foodOverride)
+                    : await window.MouxiFoodPicker.prepareChatContext(chat, historySlice, foodRound);
                 if (foodCtx) systemPrompt += '\n' + foodCtx + '\n';
             } catch (e) { console.warn('[FoodPicker] prepareChatContext failed:', e); }
         }
@@ -4363,6 +4366,10 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         let completed;
         if (streamEnabled) {
             completed = await processStream(response, chat, provider, chatId, chatType, isBackground, callGuard, foodRound);
+            if (completed?.deferredFoodRetryRound) {
+                deferredFoodRetryRound = completed.deferredFoodRetryRound;
+                completed = null;
+            }
         } else {
             let result;
             try {
@@ -4390,8 +4397,21 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
             
             if (callGuard && !await callGuard()) return;
-            await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, chatId, chatType, isBackground, callGuard);
-            completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
+            const aiFoodSearchKw = (!isBackground && foodRound?.mode && !foodRound._aiSearched && window.MouxiFoodPicker?.extractAiSearchRequest)
+                ? window.MouxiFoodPicker.extractAiSearchRequest(fullResponse)
+                : '';
+            if (aiFoodSearchKw && window.MouxiFoodPicker?.searchByAiChoice) {
+                const nextRound = await window.MouxiFoodPicker.searchByAiChoice(foodRound, aiFoodSearchKw);
+                if (nextRound) {
+                    deferredFoodRetryRound = nextRound;
+                } else {
+                    await handleAiReplyContent(window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound), chat, chatId, chatType, isBackground, callGuard);
+                    completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
+                }
+            } else {
+                await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, chatId, chatType, isBackground, callGuard);
+                completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
+            }
         }
         try {
             window.MouxiRequestDiagnostics?.finish(usageReport, completed?.usage, completed ? '完成' : '未完成', completed?.estimatedOutput);
@@ -4434,6 +4454,9 @@ async function getAiReply(chatId, chatType, isBackground = false) {
             regenerateBtn.style.opacity = '';
             typingIndicator.style.display = 'none';
         }
+    }
+    if (deferredFoodRetryRound) {
+        return getAiReply(chatId, chatType, isBackground, deferredFoodRetryRound);
     }
 }
 
@@ -4483,6 +4506,15 @@ async function processStream(response, chat, apiType, targetChatId, targetChatTy
     }
     fullResponse = normalizeThinkingEnvelope(fullResponse, nativeReasoning);
     if (callGuard && !await callGuard()) return;
+    const aiFoodSearchKw = (!isBackground && foodRound?.mode && !foodRound._aiSearched && window.MouxiFoodPicker?.extractAiSearchRequest)
+        ? window.MouxiFoodPicker.extractAiSearchRequest(fullResponse)
+        : '';
+    if (aiFoodSearchKw && window.MouxiFoodPicker?.searchByAiChoice) {
+        const nextRound = await window.MouxiFoodPicker.searchByAiChoice(foodRound, aiFoodSearchKw);
+        if (nextRound) {
+            return { usage, estimatedOutput: countTextTokens(fullResponse), deferredFoodRetryRound: nextRound };
+        }
+    }
     await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
     return { usage, estimatedOutput: countTextTokens(fullResponse) };
 }

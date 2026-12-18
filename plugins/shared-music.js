@@ -1733,7 +1733,7 @@
             traceStep(trace,'开始搜歌：'+query);
             showToast('正在搜歌：'+query);
             const track=await resolveTrackByQuery(query,charId,true);
-            if (seq!==lookupSerial || previous!==playRequestSeq || chatCharacter()!==charId || document.hidden || !getCharConfig(charId).enabled) {
+            if (seq!==lookupSerial || previous!==playRequestSeq || chatCharacter()!==charId || !getCharConfig(charId).enabled) {
                 traceStep(trace,'已取消：聊天或播放状态变化');
                 return;
             }
@@ -1787,15 +1787,15 @@
                     traceStep(trace,'缺少可识别的歌名，未执行播放');
                     showToast('没有识别到歌名，请让角色说出具体歌名');
                 }
-                if (!isBackground && !document.hidden && chatCharacter() === charId && modes && modes.length) {
+                if (!isBackground && chatCharacter() === charId && modes && modes.length) {
                     const targetMode = modes[modes.length - 1];
                     state.playMode = targetMode;
                     const loopBtn = document.getElementById('mm-loop-btn');
                     if (loopBtn) { loopBtn.innerHTML = MODE_ICONS[targetMode] || MODE_ICONS.order; loopBtn.style.opacity = targetMode === 'order' ? '0.68' : '1'; }
                     void saveState();
-                    if (!isBackground && chatCharacter() === charId) showToast(`已切换为${MODE_LABELS[targetMode] || targetMode}`);
+                    showToast(`已切换为${MODE_LABELS[targetMode] || targetMode}`);
                 }
-                if (!isBackground && !document.hidden && chatCharacter() === charId && ctrls && ctrls.length && !plays.length) {
+                if (!isBackground && chatCharacter() === charId && ctrls && ctrls.length && !plays.length) {
                     const act = ctrls[ctrls.length - 1];
                     if (act === 'next') stepPlaylistTrack(1);
                     else if (act === 'prev') stepPlaylistTrack(-1);
@@ -1803,9 +1803,12 @@
                     else if (act === 'play' && audioEl && audioEl.paused) audioEl.play().catch(() => {});
                 }
                 const query=plays[0]||fallback;
-                if(query && !isBackground && !document.hidden && chatCharacter()===charId) {
+                if(query && !isBackground && chatCharacter()===charId) {
+                    if (document.hidden) {
+                        window.__mouxiPendingBgSong = { query, charId, trace };
+                    }
                     void runSong(query,charId,trace);
-                } else if(query) traceStep(trace,'非当前前台私聊，未播放');
+                } else if(query) traceStep(trace,'非当前私聊，未播放');
                 if (alarms.length && !isBackground && !document.hidden) {
                     const al = alarms[0];
                     void (async () => {
@@ -2881,6 +2884,19 @@
         loadState,
         saveState
     };
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) return;
+        const pending = window.__mouxiPendingBgSong;
+        if (pending) {
+            window.__mouxiPendingBgSong = null;
+            if (audioEl && audioEl.src && audioEl.paused && String(state.activeCharId || '') === String(pending.charId)) {
+                audioEl.play().catch(() => {});
+            } else if ((!audioEl || !audioEl.src) && chatCharacter() === pending.charId && getCharConfig(pending.charId).enabled) {
+                void runSong(pending.query, pending.charId, pending.trace);
+            }
+        }
+    });
 
     initPlugin();
 })();

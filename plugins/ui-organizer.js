@@ -121,15 +121,38 @@
         const cycleMeta = window.MouxiCycleTracker?.getSummaryBadge?.(cid) || '记录生理期与双人心情';
         let musicMeta = '常驻红心歌单 · 角色歌单 · 听歌记录';
         try {
-            const raw = localStorage.getItem('mouxi_shared_music_state');
-            if (raw) {
-                const ms = JSON.parse(raw);
-                const cfg = ms?.charConfigs?.[cid];
+            let plCount = 0;
+            let dist = '';
+            let hasCfg = false;
+            if (window.SharedMusicPlugin) {
+                const cfg = window.SharedMusicPlugin.getCharConfig?.(cid);
                 if (cfg) {
-                    const plCount = Array.isArray(cfg.playlist) ? cfg.playlist.length : 0;
-                    const dist = cfg.distance || '距离未知';
-                    musicMeta = `常驻 ${plCount} 首 · ${dist}`;
+                    hasCfg = true;
+                    plCount = Array.isArray(cfg.playlist) ? cfg.playlist.length : 0;
                 }
+                const liveDist = window.SharedMusicPlugin.estimateDistanceForChar?.(cid);
+                if (liveDist) dist = liveDist;
+            }
+            if (!hasCfg || !dist) {
+                const raw = localStorage.getItem('mouxi_shared_music_state');
+                if (raw) {
+                    const ms = JSON.parse(raw);
+                    const cfg = ms?.charConfigs?.[cid];
+                    if (cfg) {
+                        hasCfg = true;
+                        if (!plCount && Array.isArray(cfg.playlist)) plCount = cfg.playlist.length;
+                        if (!dist) {
+                            if (Number(cfg.estimatedKm) > 0) {
+                                dist = `约 ${Math.max(0.1, Number(cfg.estimatedKm)).toFixed(1)} km`;
+                            } else if (cfg.distance) {
+                                dist = cfg.distance;
+                            }
+                        }
+                    }
+                }
+            }
+            if (hasCfg || dist) {
+                musicMeta = `常驻 ${plCount} 首 · ${dist || '距离未知'}`;
             }
         } catch (e) {}
 

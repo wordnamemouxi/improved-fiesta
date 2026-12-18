@@ -168,17 +168,9 @@
                 </div>
                 <span class="mr-pill">听歌 ›</span>
               </button>
-              <button class="mr-card wide" id="mr-go-schedule" type="button">
-                <div style="flex:1;">
-                  <div class="mr-num">IV · SCHEDULE</div>
-                  <div class="mr-title">闹钟与系统日历</div>
-                  <div class="mr-meta">查看、编辑或补写已联动的手机闹钟与日历提醒</div>
-                </div>
-                <span class="mr-pill">管理 ›</span>
-              </button>
               <button class="mr-card wide" id="mr-go-food" type="button">
                 <div style="flex:1;">
-                  <div class="mr-num">V · FOOD PICKER</div>
+                  <div class="mr-num">IV · FOOD PICKER</div>
                   <div class="mr-title">选外卖 / 出去吃</div>
                   <div class="mr-meta">${window.MouxiFoodPicker?.getSummaryMeta?.() || '聊天提到点外卖/出去吃无感触发 · 绝不碰付款'}</div>
                 </div>
@@ -204,12 +196,6 @@
             if (window.SharedMusicPlugin?.openScreen) window.SharedMusicPlugin.openScreen(cid);
             else if (window.MouxiSharedMusic?.openSheet) window.MouxiSharedMusic.openSheet(cid);
             else document.getElementById('mm-chat-entry')?.click();
-        });
-        el.querySelector('#mr-go-schedule').addEventListener('click', () => {
-            closeSpace();
-            if (window.SystemSchedulePlugin?.openScreen) window.SystemSchedulePlugin.openScreen();
-            else if (window.MouxiSystemSchedule?.openPanel) window.MouxiSystemSchedule.openPanel(cid);
-            else if (typeof showToast === 'function') showToast('闹钟与日历模块未加载');
         });
         el.querySelector('#mr-go-food')?.addEventListener('click', () => {
             closeSpace();

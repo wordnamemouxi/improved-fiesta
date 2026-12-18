@@ -36,7 +36,6 @@
         #chat-room-header-default .title-container > div { gap: 10px !important; }
         #chat-room-title.mouxi-space-trigger { cursor: pointer; display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px 3px 2px; border-radius: 8px; transition: background 0.15s; }
         #chat-room-title.mouxi-space-trigger:active { background: rgba(196, 107, 126, 0.1); }
-        #chat-room-title.mouxi-space-trigger::after { content: "›"; font-size: 13px; color: #c46b7e; font-weight: 400; margin-left: 1px; }
         #char-status-btn { padding: 4px !important; margin-left: 2px !important; }
 
         /* 2. + 号面板：隐藏已迁进专属空间的重复按钮，保持纯 2 页清爽滑动 */
@@ -86,11 +85,7 @@
     // === 1. 绑定顶栏「角色名字」点击进入专属空间（与 #char-status-btn 彻底隔离） ===
     function bindHeaderTitleTrigger() {
         const titleEl = document.getElementById('chat-room-title');
-        const statusBtn = document.getElementById('char-status-btn');
-        if (statusBtn && !statusBtn.__mouxiStopBound) {
-            statusBtn.__mouxiStopBound = true;
-            statusBtn.addEventListener('click', e => e.stopPropagation(), true);
-        }
+
         if (!titleEl) return;
         titleEl.classList.toggle('mouxi-space-trigger', isPrivateChat());
         if (!titleEl.__mouxiSpaceBound) {
@@ -198,12 +193,14 @@
         });
         el.querySelector('#mr-go-music').addEventListener('click', () => {
             closeSpace();
-            if (window.MouxiSharedMusic?.openSheet) window.MouxiSharedMusic.openSheet(cid);
+            if (window.SharedMusicPlugin?.openScreen) window.SharedMusicPlugin.openScreen(cid);
+            else if (window.MouxiSharedMusic?.openSheet) window.MouxiSharedMusic.openSheet(cid);
             else document.getElementById('mm-chat-entry')?.click();
         });
         el.querySelector('#mr-go-schedule').addEventListener('click', () => {
             closeSpace();
-            if (window.MouxiSystemSchedule?.openPanel) window.MouxiSystemSchedule.openPanel(cid);
+            if (window.SystemSchedulePlugin?.openScreen) window.SystemSchedulePlugin.openScreen();
+            else if (window.MouxiSystemSchedule?.openPanel) window.MouxiSystemSchedule.openPanel(cid);
             else if (typeof showToast === 'function') showToast('闹钟与日历模块未加载');
         });
 

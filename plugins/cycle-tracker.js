@@ -744,7 +744,9 @@
     }
 
     async function syncFromXiaomiHealth() {
-        const bridge = window.MouxiAndroid;
+        const bridge = (window.MouxiHealthBridge && typeof window.MouxiHealthBridge.readXiaomiMenstruation === 'function')
+            ? window.MouxiHealthBridge
+            : window.MouxiAndroid;
         if (!bridge || typeof bridge.readXiaomiMenstruation !== 'function') {
             notifyInModal('当前版本未检测到安卓 Health Connect 桥接，请安装新版 APK 或手动点日期记录');
             return { ok: false, count: 0 };
@@ -758,7 +760,9 @@
                 return { ok: false, error: parsed.error };
             }
             const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.records) ? parsed.records : []);
-            if (!list.length) {
+            const flowMap = (!Array.isArray(parsed) && parsed?.flows && typeof parsed.flows === 'object') ? parsed.flows : {};
+            const flowKeys = Object.keys(flowMap);
+            if (!list.length && !flowKeys.length) {
                 notifyInModal('暂未从 Health Connect 读到经期记录（请确认小米运动健康已开启同步到 Health Connect）');
                 return { ok: true, count: 0 };
             }
@@ -782,6 +786,14 @@
                         const fl = normalizeFlowLabel(fv);
                         if (parseDate(dk) && fl) state.user.flows[dk] = fl;
                     });
+                }
+            });
+            flowKeys.forEach(dk => {
+                if (!parseDate(dk)) return;
+                const fl = normalizeFlowLabel(flowMap[dk]);
+                if (fl && state.user.flows[dk] !== fl) {
+                    state.user.flows[dk] = fl;
+                    added++;
                 }
             });
             state.user.periods.sort((a, b) => a.start.localeCompare(b.start));

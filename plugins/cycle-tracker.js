@@ -2,7 +2,7 @@
  * Cycle Tracker & Dual Mood Calendar Plugin (独立插件：生理期与双人心情日历)
  * - 同时支持用户与 AI 角色双人记录、自定义周期与经期天数范围、小米健康(Health Connect)直读预留
  * - 独立副 API 生成 TA 的当日心情/关怀便签（不占主聊天额度）
- * - 主聊天系统提示词轻量动态注入 + 隐藏标记无感识别（仅调试模式显示同步标签）
+ * - 主聊天系统提示词轻量动态注入 + 隐藏标记无感识别（聊天中隐藏同步标签）
  */
 (() => {
     'use strict';
@@ -22,6 +22,7 @@
             cycleLength: 28,
             periodMin: 4,
             periodMax: 6,
+            forecast: null,
             periods: [], // [{ start: 'YYYY-MM-DD', end: 'YYYY-MM-DD' | null }]
             moods: {},   // { 'YYYY-MM-DD': { mood: '', note: '', updatedAt: 0 } }
             flows: {}    // { 'YYYY-MM-DD': '少量' | '中等' | '较多' }
@@ -148,6 +149,7 @@
         base.cycleLength = Math.max(18, Math.min(60, Number(raw.cycleLength) || 28));
         base.periodMin = Math.max(1, Math.min(12, Number(raw.periodMin) || 4));
         base.periodMax = Math.max(base.periodMin, Math.min(14, Number(raw.periodMax) || 6));
+        if (parseDate(raw.forecast)) base.forecast = raw.forecast;
         if (Array.isArray(raw.periods)) {
             base.periods = raw.periods
                 .filter(p => p && parseDate(p.start))
@@ -290,6 +292,18 @@
         const maxLen = p.periodMax;
         const midLen = Math.round((minLen + maxLen) / 2);
 
+        const confirmed = periods.filter(p => !p.estimated);
+        const active = confirmed.slice().reverse().find(p => p.start <= todayStr && (!p.end || p.end >= todayStr));
+        const estimate = periods.find(p => p.estimated && p.start <= todayStr &&
+            (p.end || addDays(p.start, maxLen - 1)) >= todayStr);
+        const prediction = p.forecast && diffDays(p.forecast,todayStr) < maxLen ? p.forecast : estimate?.start;
+        if (!active && prediction && diffDays(prediction, todayStr) < maxLen) {
+            const daysUntilNext = diffDays(todayStr, prediction);
+            return { isActive:false, day:0, avgCycle, minLen, maxLen, daysUntilNext,
+                phase:daysUntilNext <= 0 ? 'predicted_period' : (daysUntilNext <= 3 ? 'pms' : 'safe'),
+                lastStart:confirmed[confirmed.length-1]?.start, nextStart:prediction,
+                expectedEndMin:addDays(prediction,minLen-1), expectedEndMax:addDays(prediction,maxLen-1) };
+        }
         if (!periods.length) {
             return {
                 phase: 'unset',
@@ -307,11 +321,11 @@
             };
         }
 
-        const latest = periods[periods.length - 1];
+        const latest = active || periods[periods.length - 1];
         const daysSinceStart = diffDays(latest.start, todayStr);
 
         // 1. 当前处于未结束的经期中
-        if (!latest.end && daysSinceStart >= 0) {
+        if (!latest.estimated && !latest.end && daysSinceStart >= 0) {
             const day = daysSinceStart + 1;
             const expectedEndMin = addDays(latest.start, minLen - 1);
             const expectedEndMax = addDays(latest.start, maxLen - 1);
@@ -335,7 +349,7 @@
         }
 
         // 2. 已手动标记结束但今天仍在起止区间内
-        if (latest.end && daysSinceStart >= 0 && diffDays(todayStr, latest.end) >= 0) {
+        if (!latest.estimated && latest.end && daysSinceStart >= 0 && diffDays(todayStr, latest.end) >= 0) {
             const day = daysSinceStart + 1;
             const total = diffDays(latest.start, latest.end) + 1;
             return {
@@ -402,7 +416,7 @@
 
     function isDateInPeriod(profile, dateStr) {
         return (profile.periods || []).some(p => {
-            if (!p.start) return false;
+            if (!p.start || p.estimated) return false;
             if (p.end) return dateStr >= p.start && dateStr <= p.end;
             const today = formatDate(new Date());
             const capEnd = dateStr <= today ? today : p.start;
@@ -410,9 +424,16 @@
         });
     }
 
+    function clearPendingForecast(prof, date) {
+        prof.forecast = null;
+        prof.periods = prof.periods.filter(p => !p.estimated || p.start > date ||
+            (p.end || addDays(p.start, prof.periodMax - 1)) < date);
+    }
+
     function startPeriod(who, charId, dateStr = formatDate(new Date())) {
         const prof = getProfile(who, charId);
-        const existingOpen = prof.periods.find(p => !p.end);
+        clearPendingForecast(prof, dateStr);
+        const existingOpen = prof.periods.find(p => !p.estimated && !p.end);
         if (existingOpen) {
             const gap = diffDays(existingOpen.start, dateStr);
             if (gap >= 0 && gap <= 12) return false; // 已经在本次经期中
@@ -428,7 +449,7 @@
 
     function endPeriod(who, charId, dateStr = formatDate(new Date())) {
         const prof = getProfile(who, charId);
-        const open = [...prof.periods].reverse().find(p => !p.end && p.start <= dateStr);
+        const open = [...prof.periods].reverse().find(p => !p.estimated && !p.end && p.start <= dateStr);
         if (!open) return false;
         open.end = dateStr;
         delete open.estimated;
@@ -438,13 +459,19 @@
 
     function toggleDatePeriod(who, charId, dateStr) {
         const prof = getProfile(who, charId);
+        if (dateStr > formatDate(new Date())) {
+            prof.forecast = prof.forecast === dateStr ? null : dateStr;
+            saveState();
+            return prof.forecast ? 'forecast' : 'removed';
+        }
+        clearPendingForecast(prof, dateStr);
         const hitIdx = prof.periods.findIndex(p => p.start === dateStr);
         if (hitIdx !== -1) {
             prof.periods.splice(hitIdx, 1);
             saveState();
             return 'removed';
         }
-        const open = [...prof.periods].reverse().find(p => !p.end && p.start < dateStr && diffDays(p.start, dateStr) <= 14);
+        const open = [...prof.periods].reverse().find(p => !p.estimated && !p.end && p.start < dateStr && diffDays(p.start, dateStr) <= 14);
         if (open) {
             open.end = dateStr;
             delete open.estimated;
@@ -513,9 +540,9 @@
                     : `（平时约${st.minLen}-${st.maxLen}天，受饮食、作息和身体状况影响可能提前结束或稍作延长）`;
                 const cFlow = ensureAiTodayFlow(charId, today);
                 const cFlowPart = cFlow ? `，今日经量：${cFlow}` : '';
-                lines.push(`[生理期与心情-你]【角色日历记录，可能为估算】你当前处于经期第${st.day}天${cFlowPart}${tail}${moodPart}。`);
-            } else if (st.phase === 'pms' || st.phase === 'predicted_period') {
-                lines.push(`[生理期与心情-你]【仅日历预测·未确认】你临近或处于预测经期窗口（尚未确认真的来了；受近期饮食、作息和身体状态影响，可能提前或推迟，不必强行准时）${moodPart}。`);
+                lines.push(`[生理期与心情-你]【已确认开始】你当前处于经期第${st.day}天${cFlowPart}${tail}${moodPart}。`);
+            } else if (st.phase === 'pms' || st.phase === 'predicted_period' || st.daysUntilNext > 0) {
+                lines.push(`[生理期与心情-你]【仅日历预测·未确认】预计开始日为${st.nextStart}，可能提前或推迟，不能视为已来。${moodPart}`);
             } else if (moodPart) {
                 lines.push(`[生理期与心情-你] 你当前非经期${moodPart}。`);
             } else {
@@ -523,7 +550,7 @@
             }
         }
 
-        const tagRule = `[生理期静默记录规则] 以上仅作自然知情背景，按人设自然关心或体现，勿机械复读。当主聊天中触发或明确提到某方刚刚来月经/经期结束、今日经量变化或明显今日心情时，请在回复最末尾附隐藏标记，系统会自动生成并写入双人日历（前端自动隐藏，正文勿提标记）：[CYCLE_EVENT:user|char:start|end] [CYCLE_FLOW:user|char:少量|中等|较多] [CYCLE_MOOD:user|char:简短心情词]`;
+        const tagRule = '[日历规则] 预测与实际互斥。仅当对话明确给出预计日期时用 [CYCLE_PREDICT:char:YYYY-MM-DD] 或 [CYCLE_PREDICT:user:YYYY-MM-DD]。快来了、可能、推迟、日历窗口、腹痛均不等于开始，禁止据此发送实际事件或经量。只有明确今天实际来潮才发 [CYCLE_EVENT:char:start]，明确结束才发 [CYCLE_EVENT:char:end]，实际经量用 [CYCLE_FLOW:char:少量|中等|较多]。用户本人明确告知时将 char 换成 user，不代替用户确认。明显的心情变化可发 [CYCLE_MOOD:char:心情词]。标记只放在末尾，正文不要复述后台规则或备注。';
         lines.push(tagRule);
         return lines.join('\n');
     }
@@ -535,7 +562,18 @@
         const debugNotes = [];
         const today = formatDate(new Date());
 
-        let cleanText = rawText.replace(/\[CYCLE_EVENT:(user|char):(start|end)\]/gi, (_, whoRaw, actionRaw) => {
+        let cleanText = rawText.replace(/\[CYCLE_PREDICT:(user|char):([^\]]*)\]/gi, (_, raw, value) => {
+            const who = raw.toLowerCase(), date = value.trim();
+            if (!(who === 'user' ? cfg.syncUser : cfg.syncChar)) return '';
+            const prof = getProfile(who, charId);
+            if (parseDate(date) && date >= today && diffDays(today,date) <= 90 &&
+                !getCycleStatus(prof,today).isActive && prof.forecast !== date) {
+                prof.forecast = date;
+                saveState();
+            }
+            return '';
+        });
+        cleanText = cleanText.replace(/\[CYCLE_EVENT:(user|char):(start|end)\]/gi, (_, whoRaw, actionRaw) => {
             const who = whoRaw.toLowerCase();
             const action = actionRaw.toLowerCase();
             const allowed = who === 'user' ? cfg.syncUser : cfg.syncChar;
@@ -576,14 +614,14 @@
             const allowed = who === 'user' ? cfg.syncUser : cfg.syncChar;
             if (!allowed) return '';
             const label = normalizeFlowLabel(flowRaw);
-            if (label) {
+            if (label && getCycleStatus(getProfile(who,charId),today).isActive) {
                 setFlow(who, charId, today, label);
                 debugNotes.push(`已记录${who === 'user' ? '用户' : 'TA'}今日经量：${label}`);
             }
             return '';
         });
 
-        cleanText = cleanText.replace(/\n{3,}/g, '\n\n').trim();
+        cleanText = cleanText.replace(/\[CYCLE_(?:PREDICT|EVENT|FLOW|MOOD):[^\]]*\]/gi, '').replace(/\n{3,}/g, '\n\n').trim();
         return { cleanText, debugNotes };
     }
 
@@ -634,7 +672,7 @@
                 model: api.model,
                 temperature: 0.7,
                 messages: [
-                    { role: 'system', content: `你是角色「${charName}」。人设摘要：${persona || '温柔陪伴者'}。请根据当前状态写一条留在双人日历上的当日心情便签${charSt.isActive ? '（你今天在经期中，请同时自然给出今日经量 flow：少量/中等/较多）' : ''}，仅返回 JSON：{"mood":"2到4字心情词","note":"15到32字贴合人设的短句"${charSt.isActive ? ',"flow":"少量|中等|较多"' : ''}}，不要输出多余文字。` },
+                    { role: 'system', content: `你是角色「${charName}」。人设摘要：${persona || '温柔陪伴者'}。请根据当前状态写一条留在双人日历上的当日心情${charSt.isActive ? '（你今天在经期中，请同时自然给出今日经量 flow：少量/中等/较多）' : ''}，仅返回 JSON：{"mood":"2到4字心情词"${charSt.isActive ? ',"flow":"少量|中等|较多"' : ''}}，不要输出多余文字。` },
                     { role: 'user', content: contextSummary }
                 ]
             })
@@ -644,7 +682,7 @@
         const content = data?.choices?.[0]?.message?.content || '';
         const jsonMatch = content.match(/\{[\s\S]*\}/);
         const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { mood: '惦记你', note: content.slice(0, 36) };
-        setMood('char', charId, dateStr, parsed.mood || '平静', parsed.note || '');
+        setMood('char', charId, dateStr, parsed.mood || '平静');
         if (charSt.isActive) {
             const flow = normalizeFlowLabel(parsed.flow);
             if (flow) setFlow('char', charId, dateStr, flow);
@@ -688,7 +726,7 @@
             recentSnippets, previous: cfg.profile.periods.slice(-5),
             cycleLength: cfg.profile.cycleLength
         };
-        const sys = '为虚构角色估算最近两次经期日期。结合角色设定、近期对话及已有记录，优先遵守明确日期；没有明确日期时给出大致估计。只估算角色，不推断用户。日期用 YYYY-MM-DD，不得晚于今天或互相重叠。只有明确还在经期中才将最后一次 end 设为 null。仅返回 JSON，格式 {"cycleLength":28,"periodMin":4,"periodMax":6,"periods":[{"start":"YYYY-MM-DD","end":"YYYY-MM-DD"}],"todayFlow":""}。如今天在经期，todayFlow 可填少量、中等或较多。';
+        const sys = '为虚构角色估算最近两次经期日期。结合角色设定、近期对话及已有记录，优先遵守明确日期；没有明确日期时给出大致估计。只估算角色，不推断用户。日期用 YYYY-MM-DD，不得晚于今天或互相重叠。只有明确还在经期中才将最后一次 end 设为 null。仅返回 JSON，格式 {"cycleLength":28,"periodMin":4,"periodMax":6,"periods":[{"start":"YYYY-MM-DD","end":"YYYY-MM-DD"}]}。';
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 90000);
         let generated;
@@ -705,31 +743,27 @@
             const text = String(data?.choices?.[0]?.message?.content || '');
             generated = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] || '{}');
         } catch (e) {
-            return fail(e.name === 'AbortError' ? '估算超时' : '接口异常或返回格式无效');
+            return fail(e.name === 'AbortError' ? '请求超时' : '接口异常或返回格式无效');
         } finally { clearTimeout(timeout); }
         if (getCharConfig(cid) !== cfg || JSON.stringify(cfg.profile.periods) !== history)
-            return fail('记录已更新，请重新估算');
+            return fail('记录已更新，请重试');
         const dates = generated?.periods;
         if (!Array.isArray(dates) || !dates.length || dates.length > 2 ||
             dates.some(d => !parseDate(d?.start) || d.start > today ||
                 (d.end !== null && (!parseDate(d.end) || d.end < d.start || d.end > today)) ||
-                diffDays(d.start, d.end || today) >= 14)) return fail('AI 返回的日期无效');
+                diffDays(d.start, d.end || today) >= 14)) return fail('返回的日期无效');
         dates.sort((a,b) => a.start.localeCompare(b.start));
         const kept = cfg.profile.periods.filter(p => !p.estimated || p.start < addDays(today, -90));
         const overlap = (a,b) => a.start <= (b.end || today) && b.start <= (a.end || today);
-        if (dates.length > 1 && overlap(dates[0], dates[1])) return fail('AI 返回的日期重叠');
+        if (dates.length > 1 && overlap(dates[0], dates[1])) return fail('返回的日期重叠');
         const cleanPeriods = dates.filter(d => !kept.some(p => overlap(p,d)))
             .map(({start,end}) => ({start,end,estimated:true}));
-        if (!cleanPeriods.length) return fail('估算与已有记录重合');
+        if (!cleanPeriods.length) return fail('日期与已有记录重合');
         cfg.profile.cycleLength = Math.min(60, Math.max(18, Number(generated.cycleLength) || 28));
         cfg.profile.periodMin = Math.min(12, Math.max(1, Number(generated.periodMin) || 4));
         cfg.profile.periodMax = Math.min(14, Math.max(cfg.profile.periodMin, Number(generated.periodMax) || 6));
         cfg.profile.periods = kept.concat(cleanPeriods).sort((a,b) => a.start.localeCompare(b.start));
-        const flow = normalizeFlowLabel(generated.todayFlow);
-        if (flow && !cfg.profile.flows[today] && cleanPeriods.some(p => !p.end || p.end === today))
-            cfg.profile.flows[today] = flow;
         await saveState();
-        notifyInModal('AI 估算：' + cleanPeriods.map(p => p.start + ' 至 ' + (p.end || '今天（进行中）')).join('、'));
         return {ok: true, count: cleanPeriods.length, source: 'subApi'};
     }
 
@@ -777,6 +811,8 @@
                 if (end && (!parseDate(end) || end < item.start || end > today)) continue;
                 const overlaps = state.user.periods.some(p => p.start <= (end || today) && item.start <= (p.end || today));
                 if (!overlaps) {
+                    if (state.user.forecast && Math.abs(diffDays(state.user.forecast,item.start)) <= state.user.periodMax)
+                        state.user.forecast = null;
                     state.user.periods.push({ start: item.start, end });
                     added++;
                 }
@@ -891,21 +927,18 @@
         const today = formatDate(new Date());
         const st = getCycleStatus(prof, today);
 
-        const estimated = who === 'char' && prof.periods.some(p => p.estimated && p.start === (st.start || st.lastStart));
-        const selectedEstimate = who === 'char' && prof.periods.some(p =>
-            p.estimated && uiState.selectedDate >= p.start && uiState.selectedDate <= (p.end || today));
-        let headline = who === 'char' ? '尚未生成 TA 的经期' : '暂未记录经期';
+        let headline = who === 'char' ? '暂无记录' : '暂未记录经期';
         let subline = `周期 ${prof.cycleLength} 天 · 经期范围 ${prof.periodMin}–${prof.periodMax} 天`;
         if (st.isActive) {
-            headline = `${estimated ? 'AI 估算' : '已确认'} · 经期第 ${st.day} 天`;
+            headline = `经期第 ${st.day} 天`;
             subline = st.isOverdue
                 ? `${formatShortMd(st.start)}开始 · 略超平时 ${st.maxLen} 天（可手动点结束）`
                 : `${formatShortMd(st.start)}开始 · 预计 ${formatShortMd(st.expectedEndMin)}–${formatShortMd(st.expectedEndMax)} 结束`;
         } else if (st.daysUntilNext !== null) {
             headline = st.phase === 'predicted_period'
-                ? '预测经期窗口（未确认）'
+                ? '预计经期'
                 : (st.phase === 'pms' ? `预测约 ${st.daysUntilNext} 天后经期` : (st.phase === 'ovulation' ? '预测排卵期窗口' : '非经期'));
-            subline = `上次${estimated ? '估算' : '已确认'} ${formatShortMd(st.lastStart)} · 下次预测 ${formatShortMd(st.nextStart)}`;
+            subline = '预计开始 ' + formatShortMd(st.nextStart);
         }
 
         const firstDay = new Date(uiState.year, uiState.month, 1);
@@ -914,7 +947,15 @@
 
         // Build predicted range set
         const predSet = new Set();
-        if (st.nextStart) {
+        for (const p of prof.periods) {
+            if (!p.estimated) continue;
+            for (let i=0; i<14; i++) {
+                const d = addDays(p.start,i);
+                if (d > (p.end || addDays(p.start, prof.periodMax-1))) break;
+                predSet.add(d);
+            }
+        }
+        if (st.nextStart && !prof.periods.some(p => p.estimated && p.start === st.nextStart)) {
             for (let i = 0; i < prof.periodMax; i++) predSet.add(addDays(st.nextStart, i));
         }
 
@@ -948,7 +989,7 @@
             <div style="display:flex;gap:6px;">
               ${who === 'user'
                 ? '<button class="mc-btn-ghost" id="mc-mi-sync" type="button">同步小米健康</button>'
-                : '<button class="mc-btn-ghost" id="mc-ai-gen-cycle" type="button">✨ AI 估算 TA 经期</button>'}
+                : '<button class="mc-btn-ghost" id="mc-ai-gen-cycle" type="button">更新周期</button>'}
               <button class="mc-btn-ghost" id="mc-toggle-cfg" type="button">${uiState.showSettings ? '收起设置' : '周期/副API'}</button>
             </div>
           </div>
@@ -991,7 +1032,6 @@
                   <span>${uiState.year} 年 ${uiState.month + 1} 月</span>
                   <button id="mc-next-m" type="button">›</button>
                 </div>
-                <span style="font-size:10.5px;color:#a29993;">实心=记录 · 虚线=预测</span>
               </div>
               <div class="mc-weekdays"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
               <div class="mc-days">${dayCells.join('')}</div>
@@ -1000,18 +1040,16 @@
             <div class="mc-card">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <strong style="font-size:13.5px;">${formatShortMd(sel)}</strong>
-                <span style="font-size:11px;padding:2px 9px;border-radius:999px;${selInPeriod ? 'color:#fff;background:#c46b7e;' : (selIsPredicted ? 'color:#9e4b5e;background:#f9eaee;border:1px dashed #c46b7e;' : 'color:#6f6661;background:#efe9e2;')}">${selInPeriod ? (selectedEstimate ? 'AI 估算经期' : '已确认经期') : (selIsPredicted ? '预测经期（未确认）' : '非经期')}</span>
+                <span style="font-size:11px;padding:2px 9px;border-radius:999px;${selInPeriod ? 'color:#fff;background:#c46b7e;' : (selIsPredicted ? 'color:#9e4b5e;background:#f9eaee;border:1px dashed #c46b7e;' : 'color:#6f6661;background:#efe9e2;')}">${selInPeriod ? '经期' : (selIsPredicted ? '预计经期' : '非经期')}</span>
               </div>
               <div class="mc-dual">
                 <div class="mc-mood-box">
                   <div style="font-size:10.5px;color:#a29993;">我的心情</div>
                   <div style="font-size:13px;font-weight:600;margin:3px 0;">${escHtml(uRec.mood) || '未记录'}</div>
-                  <div style="font-size:11px;color:#6f6661;line-height:1.4;">${escHtml(uRec.note) || '点下方标签或写一句'}</div>
                 </div>
                 <div class="mc-mood-box">
                   <div style="font-size:10.5px;color:#a29993;">TA 的心情</div>
                   <div style="font-size:13px;font-weight:600;margin:3px 0;">${escHtml(cRec.mood) || '未记录'}</div>
-                  <div style="font-size:11px;color:#6f6661;line-height:1.4;">${escHtml(cRec.note) || '可点下方让 TA 记一条'}</div>
                 </div>
               </div>
               ${selInPeriod ? `
@@ -1024,13 +1062,9 @@
               <div class="mc-chips">
                 ${MOOD_PRESETS.map(m => `<button class="mc-chip ${(who === 'user' ? uRec.mood : cRec.mood) === m ? 'on' : ''}" data-mood="${m}" type="button">${m}</button>`).join('')}
               </div>
-              <div style="display:flex;gap:6px;margin-top:8px;">
-                <input id="mc-note-input" type="text" placeholder="补一句今日备注（可选）" value="${escHtml(who === 'user' ? (uRec.note || '') : (cRec.note || ''))}" style="flex:1;">
-                <button class="mc-btn-sec" id="mc-save-note" type="button" style="padding:6px 10px;">记下</button>
-              </div>
               <div class="mc-actions">
-                <button class="mc-btn-pri" id="mc-toggle-day" type="button">${selInPeriod ? '取消/结束本日经期' : '标记本日经期开始/结束'}</button>
-                <button class="mc-btn-sec" id="mc-ai-mood" type="button">让 TA 记一条</button>
+                <button class="mc-btn-pri" id="mc-toggle-day" type="button">${sel > today ? (prof.forecast === sel ? '取消预计日期' : '设为预计日期') : (selInPeriod ? '取消/结束本日经期' : '标记本日经期开始/结束')}</button>
+                <button class="mc-btn-sec" id="mc-ai-mood" type="button">更新心情</button>
               </div>
             </div>
           </div>
@@ -1041,7 +1075,7 @@
         el.querySelector('#mc-ai-gen-cycle')?.addEventListener('click', async (ev) => {
             const btn = ev.currentTarget;
             btn.disabled = true;
-            btn.textContent = '生成中...';
+            btn.textContent = '更新中...';
             await generateAiCycleProfile(cid);
             renderModal();
         });
@@ -1065,16 +1099,10 @@
             setMood(who, cid, sel, b.dataset.mood);
             renderModal();
         }));
-        el.querySelector('#mc-save-note').addEventListener('click', () => {
-            const val = el.querySelector('#mc-note-input').value.trim();
-            setMood(who, cid, sel, undefined, val);
-            if (typeof showToast === 'function') showToast('已保存今日备注');
-            renderModal();
-        });
         el.querySelector('#mc-toggle-day').addEventListener('click', () => {
             const res = toggleDatePeriod(who, cid, sel);
             if (typeof showToast === 'function') {
-                const map = { started: '已标记经期开始', ended: '已标记本次经期结束', removed: '已取消该日经期', trimmed: '已调整经期结束日' };
+                const map = { forecast: '已更新预计日期', started: '已标记经期开始', ended: '已标记本次经期结束', removed: '已取消', trimmed: '已调整经期结束日' };
                 showToast(map[res] || '已更新');
             }
             renderModal();
@@ -1089,7 +1117,7 @@
             } catch (e) {
                 if (typeof showToast === 'function') showToast(e.message || '副 API 生成失败');
                 btn.disabled = false;
-                btn.textContent = '让 TA 记一条';
+                btn.textContent = '更新心情';
             }
         });
         const fetchModelsBtn = el.querySelector('#mc-fetch-models');
@@ -1158,33 +1186,12 @@
             if (typeof fullResponse !== 'string' || targetChatType !== 'private' || !chat?.id) {
                 return orig.call(this, fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
             }
-            if (!/\[CYCLE_(?:EVENT|MOOD|FLOW):/i.test(fullResponse)) {
+            if (!/\[CYCLE_(?:EVENT|MOOD|FLOW|PREDICT):/i.test(fullResponse)) {
                 return orig.call(this, fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
             }
-            const beforeLen = Array.isArray(chat.history) ? chat.history.length : 0;
-            const { cleanText, debugNotes } = extractAndApplyTags(chat.id, fullResponse);
-            const res = await orig.call(this, cleanText, chat, targetChatId, targetChatType, isBackground, callGuard);
-            if (debugNotes.length && Array.isArray(chat.history) && chat.history.length > beforeLen) {
-                const debugLabel = debugNotes.join(' · ');
-                for (let i = chat.history.length - 1; i >= beforeLen; i--) {
-                    if (chat.history[i]?.role === 'assistant') {
-                        chat.history[i].cycleSyncDebug = debugLabel;
-                        if (typeof isDebugMode !== 'undefined' && isDebugMode && chat.history[i].id && typeof document !== 'undefined') {
-                            const wrap = document.querySelector?.(`.message-wrapper[data-id="${chat.history[i].id}"]`);
-                            if (wrap && !wrap.querySelector?.('.cycle-sync-debug')) {
-                                const div = document.createElement('div');
-                                div.className = 'cycle-sync-debug';
-                                div.style.cssText = 'font-size:11px;line-height:1.4;color:#b85a6f;margin-top:3px;padding:2px 6px;border-radius:6px;background:rgba(196,107,126,0.1);max-width:85%;word-break:break-word;';
-                                div.textContent = '[生理期同步] ' + debugLabel;
-                                wrap.appendChild(div);
-                            }
-                        }
-                        break;
-                    }
-                }
-                try { if (typeof saveData === 'function') await saveData(); } catch (e) {}
-            }
-            return res;
+            const { cleanText } = extractAndApplyTags(chat.id, fullResponse);
+            if (!cleanText) return;
+            return orig.call(this, cleanText, chat, targetChatId, targetChatType, isBackground, callGuard);
         };
     }
 

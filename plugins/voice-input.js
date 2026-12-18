@@ -519,6 +519,13 @@
         });
     }
 
+    function speechKey(endpoint, explicit) {
+        if (explicit?.trim()) return explicit.trim();
+        const main = window.db?.apiSettings;
+        if (!main?.url || new URL(endpoint).origin !== new URL(main.url).origin) return '';
+        return (main.key || '').split(/[\n,]/)[0].trim();
+    }
+
     async function processWhisperTask(task, cfg = loadConfig()) {
         if (activeTranscriptions.has(task.id)) return;
         activeTranscriptions.add(task.id);
@@ -528,10 +535,10 @@
         };
         try {
             if (!voiceArchive(findVoiceChat(task.target),task.target)) throw new Error('原聊天存档已删除，仍可导出录音');
-            const apiKey = (cfg.apiKey || window.db?.apiSettings?.key || '').trim();
-            const mainUrl = (window.db?.apiSettings?.url || '').replace(/\/$/, '');
+            const mainUrl = (window.db?.apiSettings?.url || '').trim().replace(/\/+$/, '').replace(/\/v1(beta)?$/, '');
             const endpoint = (cfg.endpoint || '').trim()
                 || (mainUrl ? `${mainUrl}/v1/audio/transcriptions` : 'https://api.openai.com/v1/audio/transcriptions');
+            const apiKey = speechKey(endpoint, cfg.apiKey);
             if (!apiKey && !(cfg.endpoint || '').trim()) throw new Error('请配置 Whisper API Key 或接口');
             await update('uploading');
             const audio = task.audio;
@@ -541,7 +548,7 @@
             form.append('model', (cfg.model || 'whisper-1').trim());
             if (cfg.lang && cfg.lang !== 'auto') form.append('language', cfg.lang.split('-')[0]);
             const headers = apiKey ? {Authorization:`Bearer ${apiKey}`} : {};
-            const response = await fetch(endpoint,{method:'POST',headers,body:form});
+            const response = await fetch(endpoint,{method:'POST',headers,redirect:'error',body:form});
             if (!response.ok) throw new Error(`转文字失败 (HTTP ${response.status})`);
             await update('processing');
             const data = await response.json();
@@ -810,14 +817,12 @@
         return buf;
     }
 
-    function createProbeWavBase64() {
+    function createProbeWavBase64(count) {
         const sampleRate = 16000;
-        const durationSec = 0.4;
-        const length = Math.floor(sampleRate * durationSec);
-        const samples = new Float32Array(length);
-        for (let i = 0; i < length; i++) {
-            const env = Math.min(1, i / 400, (length - i) / 400);
-            samples[i] = Math.sin(2 * Math.PI * 440 * (i / sampleRate)) * 0.15 * env;
+        const samples = new Float32Array(count * 8000);
+        for (let i=0; i<samples.length; i++) {
+            const t = i % 8000;
+            if (t < 4000) samples[i] = Math.sin(2*Math.PI*440*t/sampleRate)*0.24*Math.sin(Math.PI*t/4000);
         }
         return arrayBufferToBase64(encodePcm16Wav(samples, sampleRate));
     }
@@ -851,17 +856,18 @@
             }
         }
         const rawBuf = await blob.arrayBuffer();
-        const rawMime = (blob.type || 'audio/mp4').split(';')[0].trim().toLowerCase();
+        const rawMime = (blob.type || '').split(';')[0].trim().toLowerCase();
         const formatMap = {
             'audio/wav': 'wav', 'audio/x-wav': 'wav',
             'audio/mpeg': 'mp3', 'audio/mp3': 'mp3',
             'audio/mp4': 'mp4', 'audio/m4a': 'mp4', 'audio/x-m4a': 'mp4',
             'audio/webm': 'webm', 'audio/ogg': 'ogg'
         };
+        if (!formatMap[rawMime]) return null;
         return {
             base64: arrayBufferToBase64(rawBuf),
             mimeType: rawMime || 'audio/mp4',
-            format: formatMap[rawMime] || 'wav',
+            format: formatMap[rawMime],
             byteLength: rawBuf.byteLength
         };
     }
@@ -870,11 +876,8 @@
         const cfg = loadConfig();
         if (!cfg.sendRawAudio || !Array.isArray(historySlice) || !historySlice.length) return null;
         // 仅附带最新一轮连续用户消息中的语音条（最多 2 条、总大小 <= 4.5MB），避免历史上下文膨胀
-        let lastUserEnd = -1;
-        for (let i = historySlice.length - 1; i >= 0; i--) {
-            if (historySlice[i]?.role === 'user') { lastUserEnd = i; break; }
-        }
-        if (lastUserEnd === -1) return null;
+        const lastUserEnd = historySlice.length - 1;
+        if (cfg.sendAsText || historySlice[lastUserEnd]?.role !== 'user') return null;
         let firstUserStart = lastUserEnd;
         while (firstUserStart > 0 && historySlice[firstUserStart - 1]?.role === 'user') {
             firstUserStart--;
@@ -919,7 +922,11 @@
         const pickedKey = typeof window.getRandomValue === 'function'
             ? window.getRandomValue(rawKey)
             : rawKey.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)[0] || rawKey;
-        const wavBase64 = createProbeWavBase64();
+        url = url.replace(/\/v1(beta)?$/, '');
+        const count = 2 + Math.floor(Math.random()*5);
+        const wavBase64 = createProbeWavBase64(count);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 25000);
         try {
             let endpoint, headers, body;
             if (provider === 'gemini') {
@@ -929,11 +936,11 @@
                     contents: [{
                         role: 'user',
                         parts: [
-                            { text: '请只回复“收到音频”四个字。' },
+                            { text: '音频中有几声分开的哔声？只回复一个阿拉伯数字，听不到回复0。' },
                             { inline_data: { mime_type: 'audio/wav', data: wavBase64 } }
                         ]
                     }],
-                    generationConfig: { maxOutputTokens: 32, temperature: 0 }
+                    generationConfig: { temperature: 0 }
                 };
             } else {
                 endpoint = `${url}/v1/chat/completions`;
@@ -941,21 +948,19 @@
                 body = {
                     model,
                     stream: false,
-                    max_tokens: 32,
                     messages: [{
                         role: 'user',
                         content: [
-                            { type: 'text', text: '请只回复“收到音频”四个字。' },
+                            { type: 'text', text: '音频中有几声分开的哔声？只回复一个阿拉伯数字，听不到回复0。' },
                             { type: 'input_audio', input_audio: { data: wavBase64, format: 'wav' } }
                         ]
                     }]
                 };
             }
-            const resp = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+            const resp = await fetch(endpoint, { method: 'POST', headers, signal:controller.signal, redirect:'error', body: JSON.stringify(body) });
             const text = await resp.text();
             if (!resp.ok) {
-                const snippet = text.replace(/\s+/g, ' ').slice(0, 120);
-                return { ok: false, message: `当前接口暂不支持音频直传 (HTTP ${resp.status})：${snippet}。开启后发送时会自动降级为纯文字。` };
+                return {ok:false,message:`测试失败 HTTP ${resp.status}，请检查主 API 配置和模型能力。`};
             }
             let reply = '';
             try {
@@ -966,13 +971,11 @@
                     reply = String(json.choices?.[0]?.message?.content || '').trim();
                 }
             } catch (_) {}
-            return {
-                ok: true,
-                message: `支持原声直传！（${model}）${reply ? `测试回复：${reply.slice(0, 30)}` : '接口已正常接收音频。'}`
-            };
+            const ok = reply === String(count);
+            return {ok, message: ok ? '主 API 测试音计数吻合，仅供参考，不能保证实际语音识别效果。' : '未正确识别测试音，无法确认主 API 支持原声。'};
         } catch (err) {
             return { ok: false, message: `测试请求失败：${err?.message || err}` };
-        }
+        } finally { clearTimeout(timer); }
     }
 
     // 2. 在 API 设置页注入「真实语音输入（STT）」配置面板（全宽竖排，手机端无溢出）
@@ -1001,7 +1004,7 @@
                 </select>
                 <div id="uwu-stt-whisper-fields" style="display:flex;flex-direction:column;gap:8px;width:100%;box-sizing:border-box;">
                     <input type="text" id="uwu-stt-endpoint" placeholder="Whisper 接口地址（留空则复用主 API 域名）" style="width:100%;box-sizing:border-box;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;font-size:13px;">
-                    <input type="password" id="uwu-stt-apikey" placeholder="Whisper API Key（留空则复用主 API Key）" style="width:100%;box-sizing:border-box;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;font-size:13px;">
+                    <input type="password" id="uwu-stt-apikey" placeholder="Whisper API Key（仅同源时可留空复用主 Key）" style="width:100%;box-sizing:border-box;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;font-size:13px;">
                     <div style="display:flex;gap:6px;width:100%;box-sizing:border-box;">
                         <input type="text" id="uwu-stt-model" placeholder="模型名（如 FunAudioLLM/SenseVoiceSmall）" style="flex:1;min-width:0;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;font-size:13px;">
                         <button type="button" id="uwu-stt-fetch-models-btn" style="flex-shrink:0;padding:8px 10px;border-radius:8px;border:1px solid #d0d7de;background:#fff;font-size:12px;cursor:pointer;">拉取模型</button>
@@ -1025,9 +1028,9 @@
                         <input type="checkbox" id="uwu-stt-raw-audio">
                     </label>
                     <small style="font-size:12px;line-height:1.45;color:#666;">
-                        开启后，发送语音条时会把最新一轮原始录音一并传给主对话模型（如 Gemini），TA 可直接听出语气、情绪与唱歌音准。若当前中转接口不支持音频，会自动静默降级为纯文字。
+                        开启后，前台聊天会将本轮最多两条录音发给对话模型。识别效果取决于模型。接口返回 400、415 或 422 时，会去掉录音重试一次。
                     </small>
-                    <button type="button" id="uwu-stt-test-audio-btn" style="width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid #d5cfc6;background:#fff;color:#1d1b1a;font-size:12px;font-weight:500;cursor:pointer;">一键测试当前 API 是否支持音频</button>
+                    <button type="button" id="uwu-stt-test-audio-btn" style="width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid #d5cfc6;background:#fff;color:#1d1b1a;font-size:12px;font-weight:500;cursor:pointer;">测试主 API 音频输入</button>
                     <div id="uwu-stt-test-audio-result" style="display:none;font-size:12px;line-height:1.45;padding:6px 8px;border-radius:6px;word-break:break-all;"></div>
                 </div>
                 <button type="button" id="uwu-stt-save-btn" class="btn btn-primary" style="width:100%;box-sizing:border-box;padding:8px 12px;font-size:13px;">保存语音输入设置</button>
@@ -1063,14 +1066,14 @@
                 const rawEp = (epEl.value || '').trim() || (window.db?.apiSettings?.url || '').trim();
                 if (!rawEp) throw new Error('请先填写接口地址（如 https://api.siliconflow.cn/v1/audio/transcriptions）');
                 let modelsUrl = /\/models(\?|$)/.test(rawEp) ? rawEp
-                    : (/\/v1\//.test(rawEp) ? rawEp.replace(/\/v1\/.*$/, '/v1/models') : rawEp.replace(/\/$/, '') + '/v1/models');
+                    : (/\/v1\//.test(rawEp) ? rawEp.replace(/\/v1\/.*$/, '/v1/models') : rawEp.replace(/\/$/, '').replace(/\/v1$/, '') + '/v1/models');
                 if (modelsUrl.includes('siliconflow') && !modelsUrl.includes('?')) {
                     modelsUrl += '?sub_type=speech-to-text';
                 }
                 const headers = {};
-                const k = (keyEl.value || window.db?.apiSettings?.key || '').trim();
+                const k = speechKey(modelsUrl, keyEl.value);
                 if (k) headers['Authorization'] = `Bearer ${k}`;
-                const resp = await fetch(modelsUrl, { headers });
+                const resp = await fetch(modelsUrl, { headers, redirect:'error' });
                 if (!resp.ok) throw new Error(`拉取模型失败 (${resp.status})`);
                 const data = await resp.json();
                 const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
@@ -1121,7 +1124,7 @@
                     testAudioRes.textContent = (res.ok ? '✓ ' : '✕ ') + res.message;
                 } finally {
                     testAudioBtn.disabled = false;
-                    testAudioBtn.textContent = '一键测试当前 API 是否支持音频';
+                    testAudioBtn.textContent = '测试主 API 音频输入';
                 }
             });
         }

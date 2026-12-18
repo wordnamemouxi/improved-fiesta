@@ -1133,7 +1133,7 @@
         const resp = await fetch(endpoint, {
             method: 'POST', credentials: 'omit', redirect: 'error',
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.key },
-            body: JSON.stringify({ model: cfg.model, messages, temperature: 0.2, max_tokens: maxTokens })
+            body: JSON.stringify({ model: cfg.model, messages, temperature: 0.2 })
         });
         if (!resp.ok) {
             showToast('音乐 AI 请求失败 (' + resp.status + ')，本次使用本地选择');

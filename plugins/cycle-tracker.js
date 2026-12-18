@@ -15,6 +15,7 @@
     const STYLE_ID = 'mouxi-cycle-tracker-style';
     const MODAL_ID = 'mouxi-cycle-modal';
     const MOOD_PRESETS = ['平静', '开心', '想被贴贴', '有点委屈', '烦躁', '困倦', '元气'];
+    const FLOW_PRESETS = ['少量', '中等', '较多'];
 
     function defaultProfile() {
         return {
@@ -22,7 +23,8 @@
             periodMin: 4,
             periodMax: 6,
             periods: [], // [{ start: 'YYYY-MM-DD', end: 'YYYY-MM-DD' | null }]
-            moods: {}    // { 'YYYY-MM-DD': { mood: '', note: '', updatedAt: 0 } }
+            moods: {},   // { 'YYYY-MM-DD': { mood: '', note: '', updatedAt: 0 } }
+            flows: {}    // { 'YYYY-MM-DD': '少量' | '中等' | '较多' }
         };
     }
 
@@ -107,7 +109,49 @@
                 }
             });
         }
+        if (raw.flows && typeof raw.flows === 'object') {
+            Object.entries(raw.flows).forEach(([k, v]) => {
+                const label = normalizeFlowLabel(v);
+                if (parseDate(k) && label) base.flows[k] = label;
+            });
+        }
         return base;
+    }
+
+    function normalizeFlowLabel(raw) {
+        if (raw === null || raw === undefined) return '';
+        const s = String(raw).trim().toLowerCase();
+        if (!s) return '';
+        if (s === '1' || s === 'light' || s === '少' || s === '少量' || s === '偏少') return '少量';
+        if (s === '2' || s === 'medium' || s === '中' || s === '中等' || s === '适中') return '中等';
+        if (s === '3' || s === 'heavy' || s === '多' || s === '较多' || s === '偏多') return '较多';
+        return '';
+    }
+
+    function estimateAiFlowForDay(dayInPeriod) {
+        const d = Number(dayInPeriod) || 1;
+        if (d <= 1) return Math.random() < 0.55 ? '少量' : '中等';
+        if (d <= 3) return Math.random() < 0.55 ? '较多' : '中等';
+        return Math.random() < 0.7 ? '少量' : '中等';
+    }
+
+    function setFlow(who, charId, dateStr, flow) {
+        const prof = getProfile(who, charId);
+        const label = normalizeFlowLabel(flow);
+        if (!label) delete prof.flows[dateStr];
+        else prof.flows[dateStr] = label;
+        saveState();
+    }
+
+    function ensureAiTodayFlow(charId, dateStr = formatDate(new Date())) {
+        const cfg = getCharConfig(charId);
+        const st = getCycleStatus(cfg.profile, dateStr);
+        if (!st.isActive) return '';
+        if (!cfg.profile.flows[dateStr]) {
+            cfg.profile.flows[dateStr] = estimateAiFlowForDay(st.day);
+            saveState();
+        }
+        return cfg.profile.flows[dateStr];
     }
 
     function applyLoadedState(saved) {
@@ -389,7 +433,9 @@
                     ? `预计约${st.remainMin}天后（${formatShortMd(st.expectedEndMin)}）结束`
                     : `按惯例（${st.minLen}-${st.maxLen}天）预计${formatShortMd(st.expectedEndMin)}至${formatShortMd(st.expectedEndMax)}前后结束`;
                 const tail = st.isOverdue ? `（略超惯例${st.maxLen}天，可能仍在尾声，勿生硬催问）` : `，${rangeText}`;
-                lines.push(`[生理期与心情-用户]【已确认真的来了】${formatShortMd(st.start)}开始，今天是经期第${st.day}天${tail}${moodPart}。`);
+                const uFlow = state.user.flows[today];
+                const uFlowPart = uFlow ? `，今日经量：${uFlow}` : '';
+                lines.push(`[生理期与心情-用户]【已确认真的来了】${formatShortMd(st.start)}开始，今天是经期第${st.day}天${uFlowPart}${tail}${moodPart}。`);
             } else if (st.phase === 'pms') {
                 lines.push(`[生理期与心情-用户]【仅日历预测】预计约${st.daysUntilNext}天后进入经期（尚未确认来了）${moodPart}。`);
             } else if (st.phase === 'predicted_period') {
@@ -407,7 +453,9 @@
                 const tail = st.isOverdue
                     ? `（已略超平时${st.maxLen}天，受近期作息/饮食影响可能稍有延长）`
                     : `（平时约${st.minLen}-${st.maxLen}天，受饮食、作息和身体状况影响可能提前结束或稍作延长）`;
-                lines.push(`[生理期与心情-你]【已确认真的来了】你当前处于经期第${st.day}天${tail}${moodPart}。`);
+                const cFlow = ensureAiTodayFlow(charId, today);
+                const cFlowPart = cFlow ? `，今日经量：${cFlow}` : '';
+                lines.push(`[生理期与心情-你]【已确认真的来了】你当前处于经期第${st.day}天${cFlowPart}${tail}${moodPart}。`);
             } else if (st.phase === 'pms' || st.phase === 'predicted_period') {
                 lines.push(`[生理期与心情-你]【仅日历预测·未确认】你临近或处于预测经期窗口（尚未确认真的来了；受近期饮食、作息和身体状态影响，可能提前或推迟，不必强行准时）${moodPart}。`);
             } else if (moodPart) {
@@ -417,7 +465,7 @@
             }
         }
 
-        const tagRule = `[生理期静默记录规则] 以上仅作自然知情背景，按人设自然关心或体现，勿机械复读。仅当对话中明确提到某方刚刚来月经/经期结束或流露出明确今日心情时，在回复最末尾附隐藏标记（前端自动隐藏，正文勿提标记）：[CYCLE_EVENT:user|char:start|end] [CYCLE_MOOD:user|char:简短心情词]`;
+        const tagRule = `[生理期静默记录规则] 以上仅作自然知情背景，按人设自然关心或体现，勿机械复读。仅当对话中明确提到某方刚刚来月经/经期结束或流露出明确今日心情时，在回复最末尾附隐藏标记（前端自动隐藏，正文勿提标记）：[CYCLE_EVENT:user|char:start|end] [CYCLE_MOOD:user|char:简短心情词] [CYCLE_FLOW:user|char:少量|中等|较多]`;
         lines.push(tagRule);
         return lines.join('\n');
     }
@@ -456,6 +504,18 @@
             if (mood) {
                 setMood(who, charId, today, mood);
                 debugNotes.push(`已同步${who === 'user' ? '用户' : 'TA'}今日心情：${mood}`);
+            }
+            return '';
+        });
+
+        cleanText = cleanText.replace(/\[CYCLE_FLOW:(user|char):([^\]]{1,12})\]/gi, (_, whoRaw, flowRaw) => {
+            const who = whoRaw.toLowerCase();
+            const allowed = who === 'user' ? cfg.syncUser : cfg.syncChar;
+            if (!allowed) return '';
+            const label = normalizeFlowLabel(flowRaw);
+            if (label) {
+                setFlow(who, charId, today, label);
+                debugNotes.push(`已记录${who === 'user' ? '用户' : 'TA'}今日经量：${label}`);
             }
             return '';
         });
@@ -514,7 +574,7 @@
                 model: api.model,
                 temperature: 0.7,
                 messages: [
-                    { role: 'system', content: `你是角色「${charName}」。人设摘要：${persona || '温柔陪伴者'}。请根据当前状态写一条留在双人日历上的当日心情便签，仅返回 JSON：{"mood":"2到4字心情词","note":"15到32字贴合人设的短句"}，不要输出多余文字。` },
+                    { role: 'system', content: `你是角色「${charName}」。人设摘要：${persona || '温柔陪伴者'}。请根据当前状态写一条留在双人日历上的当日心情便签${charSt.isActive ? '（你今天在经期中，请同时自然给出今日经量 flow：少量/中等/较多）' : ''}，仅返回 JSON：{"mood":"2到4字心情词","note":"15到32字贴合人设的短句"${charSt.isActive ? ',"flow":"少量|中等|较多"' : ''}}，不要输出多余文字。` },
                     { role: 'user', content: contextSummary }
                 ]
             })
@@ -525,6 +585,10 @@
         const jsonMatch = content.match(/\{[\s\S]*\}/);
         const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { mood: '惦记你', note: content.slice(0, 36) };
         setMood('char', charId, dateStr, parsed.mood || '平静', parsed.note || '');
+        if (charSt.isActive) {
+            const flow = normalizeFlowLabel(parsed.flow) || estimateAiFlowForDay(charSt.day);
+            setFlow('char', charId, dateStr, flow);
+        }
         const cfg = getCharConfig(charId);
         cfg.aiDailyCache[dateStr] = true;
         await saveState();
@@ -614,6 +678,11 @@
         cfg.profile.periodMin = Math.min(12, Math.max(1, Number(generated.periodMin) || 4));
         cfg.profile.periodMax = Math.min(14, Math.max(cfg.profile.periodMin, Number(generated.periodMax) || 6));
         cfg.profile.periods = cleanPeriods;
+        const genSt = getCycleStatus(cfg.profile, today);
+        if (genSt.isActive) {
+            const f = normalizeFlowLabel(generated.todayFlow) || estimateAiFlowForDay(genSt.day);
+            cfg.profile.flows[today] = f;
+        }
         await saveState();
         if (typeof showToast === 'function') showToast(generated.note || `已生成 ${charName} 的经期记录`);
         return { ok: true, count: cleanPeriods.length, source: api ? 'subApi' : 'local' };
@@ -642,6 +711,16 @@
                 } else if (!existing.end && item.end && parseDate(item.end)) {
                     existing.end = item.end;
                     added++;
+                }
+                if (item.flow) {
+                    const fl = normalizeFlowLabel(item.flow);
+                    if (fl) state.user.flows[item.date && parseDate(item.date) ? item.date : item.start] = fl;
+                }
+                if (item.flows && typeof item.flows === 'object') {
+                    Object.entries(item.flows).forEach(([dk, fv]) => {
+                        const fl = normalizeFlowLabel(fv);
+                        if (parseDate(dk) && fl) state.user.flows[dk] = fl;
+                    });
                 }
             });
             state.user.periods.sort((a, b) => a.start.localeCompare(b.start));
@@ -793,6 +872,10 @@
         const sel = uiState.selectedDate;
         const selInPeriod = isDateInPeriod(prof, sel);
         const selIsPredicted = !selInPeriod && predSet.has(sel);
+        if (who === 'char' && sel === today && selInPeriod && !prof.flows[sel]) {
+            ensureAiTodayFlow(cid, today);
+        }
+        const selFlow = prof.flows[sel] || '';
         const uRec = state.user.moods[sel] || { mood: '', note: '' };
         const cRec = getCharConfig(cid).profile.moods[sel] || { mood: '', note: '' };
 
@@ -860,6 +943,13 @@
                   <div style="font-size:11px;color:#6f6661;line-height:1.4;">${cRec.note || '可点下方让 TA 记一条'}</div>
                 </div>
               </div>
+              ${selInPeriod ? `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;padding:7px 10px;background:#faf5f6;border-radius:11px;">
+                <span style="font-size:11.5px;color:#7a5660;">${who === 'user' ? '今日经量（可手写/随小米同步）' : 'TA 今日经量（AI自动生成）'}</span>
+                <div style="display:flex;gap:5px;">
+                  ${FLOW_PRESETS.map(f => `<button class="mc-chip ${selFlow === f ? 'on' : ''}" data-flow="${f}" type="button" style="padding:3px 9px;font-size:11px;">${f}</button>`).join('')}
+                </div>
+              </div>` : ''}
               <div class="mc-chips">
                 ${MOOD_PRESETS.map(m => `<button class="mc-chip ${(who === 'user' ? uRec.mood : cRec.mood) === m ? 'on' : ''}" data-mood="${m}" type="button">${m}</button>`).join('')}
               </div>
@@ -895,6 +985,11 @@
             renderModal();
         });
         el.querySelectorAll('[data-ds]').forEach(b => b.addEventListener('click', () => { uiState.selectedDate = b.dataset.ds; renderModal(); }));
+        el.querySelectorAll('[data-flow]').forEach(b => b.addEventListener('click', () => {
+            const nextFlow = selFlow === b.dataset.flow ? '' : b.dataset.flow;
+            setFlow(who, cid, sel, nextFlow);
+            renderModal();
+        }));
         el.querySelectorAll('[data-mood]').forEach(b => b.addEventListener('click', () => {
             setMood(who, cid, sel, b.dataset.mood);
             renderModal();
@@ -969,7 +1064,7 @@
             if (typeof fullResponse !== 'string' || targetChatType !== 'private' || !chat?.id) {
                 return orig.call(this, fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
             }
-            if (!/\[CYCLE_(?:EVENT|MOOD):/i.test(fullResponse)) {
+            if (!/\[CYCLE_(?:EVENT|MOOD|FLOW):/i.test(fullResponse)) {
                 return orig.call(this, fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
             }
             const beforeLen = Array.isArray(chat.history) ? chat.history.length : 0;
@@ -1020,6 +1115,8 @@
         extractAndApplyTags,
         generateAiMoodForDate,
         generateAiCycleProfile,
+        setFlow,
+        ensureAiTodayFlow,
         syncFromXiaomiHealth,
         getSummaryBadge,
         getCharConfig,

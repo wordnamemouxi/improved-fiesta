@@ -54,10 +54,54 @@
         year: new Date().getFullYear(),
         month: new Date().getMonth(), // 0-indexed
         selectedDate: formatDate(new Date()),
-        showSettings: false
+        showSettings: false,
+        inlineNotice: '',
+        fetchedModels: []
     };
 
     function pad2(n) { return String(n).padStart(2, '0'); }
+    let noticeTimer = null;
+    function notifyInModal(msg) {
+        uiState.inlineNotice = String(msg || '');
+        const bar = document.getElementById('mc-inline-msg');
+        if (bar) {
+            bar.textContent = uiState.inlineNotice;
+            bar.style.display = uiState.inlineNotice ? 'block' : 'none';
+        }
+        if (noticeTimer) clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => {
+            uiState.inlineNotice = '';
+            const b = document.getElementById('mc-inline-msg');
+            if (b) b.style.display = 'none';
+        }, 4500);
+    }
+
+    async function fetchSubApiModels(baseUrl, apiKey) {
+        const clean = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+        if (!clean || !apiKey) {
+            notifyInModal('请先填写副 API 的 Base URL 和 API Key');
+            return [];
+        }
+        const endpoint = /\/v1$/i.test(clean) ? `${clean}/models` : `${clean}/v1/models`;
+        notifyInModal('正在拉取模型列表...');
+        try {
+            const resp = await fetch(endpoint, {
+                method: 'GET',
+                headers: { 'Authorization': `Bearer ${String(apiKey).trim()}` }
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const data = await resp.json();
+            const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : []);
+            const ids = rawList.map(m => typeof m === 'string' ? m : (m?.id || m?.name || '')).filter(Boolean).sort();
+            uiState.fetchedModels = ids;
+            notifyInModal(ids.length ? `已拉取 ${ids.length} 个模型，请在下方选择` : '接口未返回可用模型列表');
+            return ids;
+        } catch (e) {
+            notifyInModal('拉取模型失败：' + (e.message || '请检查地址与密钥'));
+            return [];
+        }
+    }
+
     function escHtml(s) {
         return String(s == null ? '' : s)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -702,14 +746,20 @@
     async function syncFromXiaomiHealth() {
         const bridge = window.MouxiAndroid;
         if (!bridge || typeof bridge.readXiaomiMenstruation !== 'function') {
-            if (typeof showToast === 'function') showToast('当前环境未接入 Health Connect，可手动或聊天自动同步');
+            notifyInModal('当前版本未检测到安卓 Health Connect 桥接，请安装新版 APK 或手动点日期记录');
             return { ok: false, count: 0 };
         }
+        notifyInModal('正在读取小米健康（Health Connect）经期数据...');
         try {
             const raw = await bridge.readXiaomiMenstruation();
-            const list = typeof raw === 'string' ? JSON.parse(raw) : raw;
-            if (!Array.isArray(list) || !list.length) {
-                if (typeof showToast === 'function') showToast('暂未从小米健康读到新的经期记录');
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (parsed && !Array.isArray(parsed) && parsed.error) {
+                notifyInModal(parsed.error);
+                return { ok: false, error: parsed.error };
+            }
+            const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.records) ? parsed.records : []);
+            if (!list.length) {
+                notifyInModal('暂未从 Health Connect 读到经期记录（请确认小米运动健康已开启同步到 Health Connect）');
                 return { ok: true, count: 0 };
             }
             let added = 0;
@@ -736,10 +786,10 @@
             });
             state.user.periods.sort((a, b) => a.start.localeCompare(b.start));
             await saveState();
-            if (typeof showToast === 'function') showToast(added ? `已从小米健康同步 ${added} 条经期记录` : '小米健康记录已是最新');
+            notifyInModal(added ? `已从小米健康同步 ${added} 条经期记录` : '小米健康记录已是最新');
             return { ok: true, count: added };
         } catch (e) {
-            if (typeof showToast === 'function') showToast('读取小米健康失败：' + (e.message || '请检查权限'));
+            notifyInModal('读取小米健康失败：' + (e.message || '请检查 Health Connect 权限'));
             return { ok: false, error: e.message };
         }
     }
@@ -901,6 +951,7 @@
               <button class="mc-btn-ghost" id="mc-toggle-cfg" type="button">${uiState.showSettings ? '收起设置' : '周期/副API'}</button>
             </div>
           </div>
+          <div id="mc-inline-msg" style="display:${uiState.inlineNotice ? 'block' : 'none'};margin:0 16px 6px;padding:8px 12px;border-radius:11px;background:#272220;color:#fff;font-size:12px;line-height:1.45;">${escHtml(uiState.inlineNotice)}</div>
           <div class="mc-scroll">
             <div class="mc-hero">
               <h3>${headline}</h3>
@@ -920,7 +971,15 @@
               <div class="mc-field-row"><label><input id="mc-sub-en" type="checkbox" ${state.subApi.enabled ? 'checked' : ''}> 启用独立副 API</label></div>
               <input id="mc-sub-url" type="text" placeholder="Base URL (如 https://.../v1)" value="${escHtml(state.subApi.url || '')}" style="width:100%;margin-bottom:6px;">
               <input id="mc-sub-key" type="password" placeholder="API Key" value="${escHtml(state.subApi.key || '')}" style="width:100%;margin-bottom:6px;">
-              <input id="mc-sub-model" type="text" placeholder="Model 名称" value="${escHtml(state.subApi.model || '')}" style="width:100%;margin-bottom:8px;">
+              <div style="display:flex;gap:6px;margin-bottom:6px;">
+                <input id="mc-sub-model" type="text" placeholder="Model 名称" value="${escHtml(state.subApi.model || '')}" style="flex:1;">
+                <button class="mc-btn-sec" id="mc-fetch-models" type="button" style="padding:6px 10px;white-space:nowrap;">拉取模型</button>
+              </div>
+              ${uiState.fetchedModels.length ? `
+              <select id="mc-sub-model-select" style="width:100%;margin-bottom:8px;padding:6px 9px;border-radius:9px;border:1px solid rgba(45,38,34,0.14);background:#faf7f2;font-size:12px;color:#272220;">
+                <option value="">-- 从已拉取的 ${uiState.fetchedModels.length} 个模型中选择 --</option>
+                ${uiState.fetchedModels.map(m => `<option value="${escHtml(m)}" ${state.subApi.model === m ? 'selected' : ''}>${escHtml(m)}</option>`).join('')}
+              </select>` : ''}
               <button class="mc-btn-pri" id="mc-save-cfg" type="button" style="width:100%;">保存周期与副 API 设置</button>
             </div>` : ''}
 
@@ -1032,6 +1091,29 @@
                 btn.textContent = '让 TA 记一条';
             }
         });
+        const fetchModelsBtn = el.querySelector('#mc-fetch-models');
+        if (fetchModelsBtn) {
+            fetchModelsBtn.addEventListener('click', async () => {
+                const urlVal = el.querySelector('#mc-sub-url')?.value.trim() || '';
+                const keyVal = el.querySelector('#mc-sub-key')?.value.trim() || '';
+                state.subApi.url = urlVal;
+                state.subApi.key = keyVal;
+                fetchModelsBtn.disabled = true;
+                fetchModelsBtn.textContent = '拉取中...';
+                await fetchSubApiModels(urlVal, keyVal);
+                renderModal();
+            });
+        }
+        const modelSel = el.querySelector('#mc-sub-model-select');
+        if (modelSel) {
+            modelSel.addEventListener('change', () => {
+                if (modelSel.value) {
+                    const inp = el.querySelector('#mc-sub-model');
+                    if (inp) inp.value = modelSel.value;
+                    state.subApi.model = modelSel.value;
+                }
+            });
+        }
         const saveCfgBtn = el.querySelector('#mc-save-cfg');
         if (saveCfgBtn) {
             saveCfgBtn.addEventListener('click', async () => {

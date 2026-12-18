@@ -771,6 +771,210 @@
         else bar.insertBefore(btn, inputWrap);
     }
 
+
+    // ==================== 多模态原声直传（听情绪/唱歌）辅助 ====================
+    function arrayBufferToBase64(buffer) {
+        const bytes = new Uint8Array(buffer);
+        const chunk = 0x8000;
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        return btoa(binary);
+    }
+
+    function encodePcm16Wav(samples, sampleRate) {
+        const numSamples = samples.length;
+        const buf = new ArrayBuffer(44 + numSamples * 2);
+        const view = new DataView(buf);
+        const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + numSamples * 2, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true); // PCM
+        view.setUint16(22, 1, true); // mono
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, numSamples * 2, true);
+        let offset = 44;
+        for (let i = 0; i < numSamples; i++) {
+            const s = Math.max(-1, Math.min(1, samples[i]));
+            view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+            offset += 2;
+        }
+        return buf;
+    }
+
+    function createProbeWavBase64() {
+        const sampleRate = 16000;
+        const durationSec = 0.4;
+        const length = Math.floor(sampleRate * durationSec);
+        const samples = new Float32Array(length);
+        for (let i = 0; i < length; i++) {
+            const env = Math.min(1, i / 400, (length - i) / 400);
+            samples[i] = Math.sin(2 * Math.PI * 440 * (i / sampleRate)) * 0.15 * env;
+        }
+        return arrayBufferToBase64(encodePcm16Wav(samples, sampleRate));
+    }
+
+    async function blobToAudioPayload(blob, preferWav = true) {
+        if (!blob || !blob.size) return null;
+        if (preferWav && typeof (window.AudioContext || window.webkitAudioContext) === 'function') {
+            let ctx = null;
+            try {
+                const rawBuf = await blob.arrayBuffer();
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                ctx = new AudioCtx();
+                const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+                const targetRate = 16000;
+                const maxSeconds = 60;
+                const srcDuration = Math.min(decoded.duration || 0, maxSeconds);
+                const frameCount = Math.max(1, Math.ceil(srcDuration * targetRate));
+                const offline = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, frameCount, targetRate);
+                const srcNode = offline.createBufferSource();
+                srcNode.buffer = decoded;
+                srcNode.connect(offline.destination);
+                srcNode.start(0);
+                const rendered = await offline.startRendering();
+                const mono = rendered.getChannelData(0);
+                const wavBuf = encodePcm16Wav(mono, targetRate);
+                return { base64: arrayBufferToBase64(wavBuf), mimeType: 'audio/wav', format: 'wav', byteLength: wavBuf.byteLength };
+            } catch (e) {
+                console.warn('[VoiceInput] WAV 转码失败，尝试直接传原音频:', e);
+            } finally {
+                try { if (ctx && ctx.state !== 'closed') await ctx.close(); } catch (_) {}
+            }
+        }
+        const rawBuf = await blob.arrayBuffer();
+        const rawMime = (blob.type || 'audio/mp4').split(';')[0].trim().toLowerCase();
+        const formatMap = {
+            'audio/wav': 'wav', 'audio/x-wav': 'wav',
+            'audio/mpeg': 'mp3', 'audio/mp3': 'mp3',
+            'audio/mp4': 'mp4', 'audio/m4a': 'mp4', 'audio/x-m4a': 'mp4',
+            'audio/webm': 'webm', 'audio/ogg': 'ogg'
+        };
+        return {
+            base64: arrayBufferToBase64(rawBuf),
+            mimeType: rawMime || 'audio/mp4',
+            format: formatMap[rawMime] || 'wav',
+            byteLength: rawBuf.byteLength
+        };
+    }
+
+    async function getVoiceAudioPayloads(historySlice, opts = {}) {
+        const cfg = loadConfig();
+        if (!cfg.sendRawAudio || !Array.isArray(historySlice) || !historySlice.length) return null;
+        // 仅附带最新一轮连续用户消息中的语音条（最多 2 条、总大小 <= 4.5MB），避免历史上下文膨胀
+        let lastUserEnd = -1;
+        for (let i = historySlice.length - 1; i >= 0; i--) {
+            if (historySlice[i]?.role === 'user') { lastUserEnd = i; break; }
+        }
+        if (lastUserEnd === -1) return null;
+        let firstUserStart = lastUserEnd;
+        while (firstUserStart > 0 && historySlice[firstUserStart - 1]?.role === 'user') {
+            firstUserStart--;
+        }
+        const candidates = [];
+        for (let i = firstUserStart; i <= lastUserEnd; i++) {
+            const m = historySlice[i];
+            if (m && m.id && (m.hasVoiceRecording || String(m.id).startsWith('msg_uvoice_'))) {
+                candidates.push(m);
+            }
+        }
+        if (!candidates.length) return null;
+        const selected = candidates.slice(-2);
+        const result = {};
+        let totalBytes = 0;
+        const maxTotalBytes = 4.5 * 1024 * 1024;
+        for (const msg of selected) {
+            try {
+                const saved = await voiceRecordings().get(msg.id);
+                if (!saved?.audio || !saved.audio.size) continue;
+                const payload = await blobToAudioPayload(saved.audio, true);
+                if (!payload || !payload.base64) continue;
+                if (totalBytes + payload.byteLength > maxTotalBytes) continue;
+                totalBytes += payload.byteLength;
+                result[msg.id] = payload;
+            } catch (e) {
+                console.warn('[VoiceInput] 读取语音录音失败:', msg.id, e);
+            }
+        }
+        return Object.keys(result).length ? result : null;
+    }
+
+    async function testCurrentApiAudioSupport() {
+        const apiSettings = window.db?.apiSettings || {};
+        let url = (apiSettings.url || '').trim().replace(/\/+$/, '');
+        const rawKey = (apiSettings.key || '').trim();
+        const model = (apiSettings.model || '').trim();
+        const provider = apiSettings.provider || 'openai';
+        if (!url || !rawKey || !model) {
+            return { ok: false, message: '请先在上方填好主 API 地址、Key 和模型名称再测试。' };
+        }
+        const pickedKey = typeof window.getRandomValue === 'function'
+            ? window.getRandomValue(rawKey)
+            : rawKey.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)[0] || rawKey;
+        const wavBase64 = createProbeWavBase64();
+        try {
+            let endpoint, headers, body;
+            if (provider === 'gemini') {
+                endpoint = `${url}/v1beta/models/${model}:generateContent?key=${encodeURIComponent(pickedKey)}`;
+                headers = { 'Content-Type': 'application/json' };
+                body = {
+                    contents: [{
+                        role: 'user',
+                        parts: [
+                            { text: '请只回复“收到音频”四个字。' },
+                            { inline_data: { mime_type: 'audio/wav', data: wavBase64 } }
+                        ]
+                    }],
+                    generationConfig: { maxOutputTokens: 32, temperature: 0 }
+                };
+            } else {
+                endpoint = `${url}/v1/chat/completions`;
+                headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${pickedKey}` };
+                body = {
+                    model,
+                    stream: false,
+                    max_tokens: 32,
+                    messages: [{
+                        role: 'user',
+                        content: [
+                            { type: 'text', text: '请只回复“收到音频”四个字。' },
+                            { type: 'input_audio', input_audio: { data: wavBase64, format: 'wav' } }
+                        ]
+                    }]
+                };
+            }
+            const resp = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+            const text = await resp.text();
+            if (!resp.ok) {
+                const snippet = text.replace(/\s+/g, ' ').slice(0, 120);
+                return { ok: false, message: `当前接口暂不支持音频直传 (HTTP ${resp.status})：${snippet}。开启后发送时会自动降级为纯文字。` };
+            }
+            let reply = '';
+            try {
+                const json = JSON.parse(text);
+                if (provider === 'gemini') {
+                    reply = (json.candidates?.[0]?.content?.parts || []).filter(p => p && !p.thought && p.text).map(p => p.text).join('').trim();
+                } else {
+                    reply = String(json.choices?.[0]?.message?.content || '').trim();
+                }
+            } catch (_) {}
+            return {
+                ok: true,
+                message: `支持原声直传！（${model}）${reply ? `测试回复：${reply.slice(0, 30)}` : '接口已正常接收音频。'}`
+            };
+        } catch (err) {
+            return { ok: false, message: `测试请求失败：${err?.message || err}` };
+        }
+    }
+
     // 2. 在 API 设置页注入「真实语音输入（STT）」配置面板（全宽竖排，手机端无溢出）
     function injectApiVoiceInputSettings() {
         const timeSw = document.getElementById('time-perception-switch');
@@ -815,6 +1019,17 @@
                     <span>识别后仅填入文字框（不勾选则直接发出语音条）</span>
                     <input type="checkbox" id="uwu-stt-autosend">
                 </label>
+                <div style="margin-top:4px;padding:10px 12px;border-radius:10px;background:#faf8f5;border:1px solid #ece7e0;display:flex;flex-direction:column;gap:8px;box-sizing:border-box;">
+                    <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:500;color:#1d1b1a;cursor:pointer;">
+                        <span>原声直传给多模态模型（听情绪/唱歌）</span>
+                        <input type="checkbox" id="uwu-stt-raw-audio">
+                    </label>
+                    <small style="font-size:12px;line-height:1.45;color:#666;">
+                        开启后，发送语音条时会把最新一轮原始录音一并传给主对话模型（如 Gemini），TA 可直接听出语气、情绪与唱歌音准。若当前中转接口不支持音频，会自动静默降级为纯文字。
+                    </small>
+                    <button type="button" id="uwu-stt-test-audio-btn" style="width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid #d5cfc6;background:#fff;color:#1d1b1a;font-size:12px;font-weight:500;cursor:pointer;">一键测试当前 API 是否支持音频</button>
+                    <div id="uwu-stt-test-audio-result" style="display:none;font-size:12px;line-height:1.45;padding:6px 8px;border-radius:6px;word-break:break-all;"></div>
+                </div>
                 <button type="button" id="uwu-stt-save-btn" class="btn btn-primary" style="width:100%;box-sizing:border-box;padding:8px 12px;font-size:13px;">保存语音输入设置</button>
             </div>
         `;
@@ -830,6 +1045,9 @@
         const modelEl = document.getElementById('uwu-stt-model');
         const autoEl = document.getElementById('uwu-stt-autosend');
         const prosodyEl = document.getElementById('uwu-stt-prosody');
+        const rawAudioEl = document.getElementById('uwu-stt-raw-audio');
+        const testAudioBtn = document.getElementById('uwu-stt-test-audio-btn');
+        const testAudioRes = document.getElementById('uwu-stt-test-audio-result');
         const fetchSttBtn = document.getElementById('uwu-stt-fetch-models-btn');
         const sttModelSel = document.getElementById('uwu-stt-model-select');
         const saveBtn = document.getElementById('uwu-stt-save-btn');
@@ -880,6 +1098,33 @@
         modelEl.value = cfg.model || 'whisper-1';
         autoEl.checked = Boolean(cfg.sendAsText);
         prosodyEl.checked = Boolean(cfg.analyzeProsody);
+        if (rawAudioEl) {
+            rawAudioEl.checked = Boolean(cfg.sendRawAudio);
+            rawAudioEl.addEventListener('change', () => {
+                saveConfig({ sendRawAudio: rawAudioEl.checked });
+                window.showToast?.(rawAudioEl.checked ? '已开启原声直传' : '已关闭原声直传');
+            });
+        }
+
+        if (testAudioBtn && testAudioRes) {
+            testAudioBtn.addEventListener('click', async () => {
+                testAudioBtn.disabled = true;
+                testAudioBtn.textContent = '正在向当前 API 发送测试音频…';
+                testAudioRes.style.display = 'block';
+                testAudioRes.style.background = '#f3f1ed';
+                testAudioRes.style.color = '#555';
+                testAudioRes.textContent = '检测中，请稍候…';
+                try {
+                    const res = await testCurrentApiAudioSupport();
+                    testAudioRes.style.background = res.ok ? '#edf7ed' : '#fdf2f2';
+                    testAudioRes.style.color = res.ok ? '#1e6b34' : '#b42318';
+                    testAudioRes.textContent = (res.ok ? '✓ ' : '✕ ') + res.message;
+                } finally {
+                    testAudioBtn.disabled = false;
+                    testAudioBtn.textContent = '一键测试当前 API 是否支持音频';
+                }
+            });
+        }
 
         const syncVisibility = () => {
             whisperFields.style.display = modeEl.value === 'whisper' ? 'flex' : 'none';
@@ -895,7 +1140,8 @@
                 apiKey: keyEl.value.trim(),
                 model: modelEl.value.trim() || 'whisper-1',
                 sendAsText: autoEl.checked,
-                analyzeProsody: prosodyEl.checked
+                analyzeProsody: prosodyEl.checked,
+                sendRawAudio: Boolean(rawAudioEl?.checked)
             });
             if (typeof window.showToast === 'function') window.showToast('语音输入设置已保存');
         });
@@ -1023,6 +1269,7 @@
 
     window.VoiceInputPlugin = {
         loadConfig, saveConfig, startHoldRecording, endHoldRecording, fillOrSendText, bootstrap, finishAndroidPermission, injectVoiceTasksMenu,
+        getVoiceAudioPayloads, testCurrentApiAudioSupport,
         isRecordingFor: (id, type) => recordingSession?.target.id === id && recordingSession.target.type === type
     };
 })();

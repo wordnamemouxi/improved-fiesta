@@ -564,7 +564,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
     
     const shopOrderMatchNew = content.match(shopOrderRegexNew);
     const receiptText = v => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    const foodOrderMatch = content.match(/[\[【]FOOD_ORDER[：:](takeout|dineout)[|｜]([^\]】]+)[\]】]/);
+    const foodOrderMatch = content.match(/[\[【]FOOD_ORDER[：:](takeout_share|takeout|dineout)[|｜]([^\]】]+)[\]】]/);
     const shopPayRequestMatch = content.match(shopPayRequestRegex);
     const callRecordMatch = content.match(callRecordRegex);
     const forwardedChatMatch = content.match(forwardedChatRegex);

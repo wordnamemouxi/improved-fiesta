@@ -2691,7 +2691,7 @@ function generatePrivateSystemPrompt(character, { legacyJournalInjection = true,
         if (character.myName) {
             prompt = prompt.replace(/\{\{user\}\}/gi, character.myName);
         }
-        return prompt;
+        return prompt + (window.MouxiOurDays?.chatContext(character) || '');
     }
 
     // UwU 版本提示词 (默认)
@@ -2905,7 +2905,7 @@ v) 更新签名：[${character.realName}更新了个性签名：xxx]。`;
         prompt = prompt.replace(/\{\{user\}\}/gi, character.myName);
     }
 
-    return prompt;
+    return prompt + (window.MouxiOurDays?.chatContext(character) || '');
 }
 
 // 估算文本 Token 数的辅助函数

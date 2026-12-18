@@ -21,8 +21,7 @@
     function isPrivateChat() {
         return typeof currentChatType !== 'undefined' && currentChatType === 'private';
     }
-    function getActiveChat() {
-        const cid = getActiveChatId();
+    function getActiveChat(cid = getActiveChatId()) {
         if (!cid || typeof db === 'undefined' || !Array.isArray(db.characters)) return null;
         return db.characters.find(c => String(c.id) === cid) || null;
     }
@@ -67,6 +66,16 @@
         #${ROOM_MODAL_ID} .mr-meta { font-size:11.5px; color:#6f6661; line-height:1.45; }
         #${ROOM_MODAL_ID} .mr-pill { align-self:flex-start; margin-top:8px; font-size:10.5px; padding:3px 9px; border-radius:999px; background:#f2ede7; color:#6f6661; white-space:nowrap; }
         #${ROOM_MODAL_ID} .mr-pill.rose { background:#f9eaee; color:#9e4b5e; }
+        /* 方案 B：我们的日子紧凑左图右文横卡 */
+        #${ROOM_MODAL_ID} .mr-days-card { grid-column:span 2; background:#fff; border:1px solid rgba(196,107,126,0.22); border-radius:18px; padding:10px; display:flex; align-items:center; gap:12px; text-align:left; cursor:pointer; box-shadow:0 4px 14px rgba(158,75,94,0.06); transition:transform 0.14s, border-color 0.14s; }
+        #${ROOM_MODAL_ID} .mr-days-card:active { transform:scale(0.985); }
+        #${ROOM_MODAL_ID} .mr-days-thumb { width:112px; height:78px; border-radius:12px; overflow:hidden; position:relative; flex:none; border:1px solid rgba(45,38,34,0.08); background:linear-gradient(180deg,#5a3d73 0%,#c46c86 55%,#f5b78c 100%); display:flex; align-items:center; justify-content:center; }
+        #${ROOM_MODAL_ID} .mr-days-thumb img { width:100%; height:100%; object-fit:cover; image-rendering:pixelated; display:block; }
+        #${ROOM_MODAL_ID} .mr-days-thumb-ph { color:#fff5ec; font-size:11px; font-weight:600; text-align:center; line-height:1.4; padding:0 6px; text-shadow:0 1px 4px rgba(42,24,46,0.45); }
+        #${ROOM_MODAL_ID} .mr-days-tag { position:absolute; bottom:4px; left:4px; background:rgba(39,24,42,0.72); color:#fff5ec; font-size:9.5px; padding:2px 6px; border-radius:6px; font-weight:600; line-height:1.2; }
+        #${ROOM_MODAL_ID} .mr-days-right { flex:1; min-width:0; }
+        #${ROOM_MODAL_ID} .mr-days-foot { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:6px; }
+        #${ROOM_MODAL_ID} .mr-days-sub { font-size:10.5px; color:#a29993; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
         /* 4. 角色设定页折叠分组美化 */
         .mouxi-acc-group { margin: 10px 12px; border-radius: 16px; background: #fff; border: 1px solid rgba(45,38,34,0.08); overflow: hidden; }
@@ -107,7 +116,7 @@
     function openSpace(charId) {
         ensureStyles();
         const cid = String(charId || getActiveChatId());
-        const chat = getActiveChat();
+        const chat = getActiveChat(cid);
         const charName = chat?.remarkName || chat?.realName || 'TA';
 
         let el = document.getElementById(ROOM_MODAL_ID);
@@ -164,14 +173,26 @@
           <div class="mr-body">
             <div class="mr-banner">
               <div class="mr-kicker">ROOM OF</div>
-              <div class="mr-name">${charName} 的专属空间</div>
+              <div class="mr-name"></div>
             </div>
             <div class="mr-grid">
+              <button class="mr-days-card" id="mr-go-days" type="button">
+                <div class="mr-days-thumb" id="mr-days-thumb"></div>
+                <div class="mr-days-right">
+                  <div class="mr-num">★ OUR DAYS</div>
+                  <div class="mr-title">我们的日子 · 像素纸娃娃</div>
+                  <div class="mr-meta" id="mr-days-summary"></div>
+                  <div class="mr-days-foot">
+                    <span class="mr-days-sub" id="mr-days-sub"></span>
+                    <span class="mr-pill rose" style="margin:0;">打开 ›</span>
+                  </div>
+                </div>
+              </button>
               <button class="mr-card wide" id="mr-go-cycle" type="button">
                 <div style="flex:1;">
                   <div class="mr-num">I · CYCLE &amp; MOOD</div>
                   <div class="mr-title">生理期与双人心情日历</div>
-                  <div class="mr-meta">${cycleMeta}</div>
+                  <div class="mr-meta"></div>
                 </div>
                 <span class="mr-pill rose">打开日历 ›</span>
               </button>
@@ -187,7 +208,7 @@
                 <div>
                   <div class="mr-num">III</div>
                   <div class="mr-title">一起听音乐</div>
-                  <div class="mr-meta">${musicMeta}</div>
+                  <div class="mr-meta"></div>
                 </div>
                 <span class="mr-pill">听歌 ›</span>
               </button>
@@ -204,6 +225,27 @@
         </div>`;
 
         el.querySelector('#mr-close-btn').addEventListener('click', closeSpace);
+        el.querySelector(".mr-name").textContent = charName + " 的专属空间";
+        el.querySelector('#mr-go-cycle .mr-meta').textContent = cycleMeta;
+        el.querySelector('#mr-go-music .mr-meta').textContent = musicMeta;
+        const daysData = window.MouxiOurDays?.getCardData?.(cid) || { charName, days: null, marksCount: 0, place: '灯塔海岸', thumb: '' };
+        const daysThumbEl = el.querySelector('#mr-days-thumb');
+        if (daysThumbEl) {
+            const tagText = daysData.days ? `第 ${daysData.days} 天` : '开启手账';
+            daysThumbEl.innerHTML = (daysData.thumb
+                ? `<img src="${daysData.thumb}" alt="合照预览">`
+                : `<div class="mr-days-thumb-ph">♥<br>${daysData.place || '尚未记录'}</div>`)
+                + `<span class="mr-days-tag">${tagText}</span>`;
+        }
+        const daysSumEl = el.querySelector('#mr-days-summary');
+        if (daysSumEl) daysSumEl.textContent = `${daysData.place || '尚未记录'} · ${daysData.marksCount ?? 0} 枚锚点 · AI 自主布置`;
+        const daysSubEl = el.querySelector('#mr-days-sub');
+        if (daysSubEl) daysSubEl.textContent = `${daysData.charName || charName}专属手账`;
+        el.querySelector('#mr-go-days')?.addEventListener('click', () => {
+            closeSpace();
+            if (window.MouxiOurDays?.openModal) window.MouxiOurDays.openModal(cid);
+            else if (typeof showToast === 'function') showToast('我们的日子模块未加载');
+        });
         el.querySelector('#mr-go-cycle').addEventListener('click', () => {
             closeSpace();
             window.MouxiCycleTracker?.openModal?.(cid);

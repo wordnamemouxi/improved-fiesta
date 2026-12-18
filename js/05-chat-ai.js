@@ -563,6 +563,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
     const forwardedChatRegex = new RegExp(`<${chat.realName}转发的聊天记录>([\\s\\S]+?)<\\/${chat.realName}转发的聊天记录>`);
     
     const shopOrderMatchNew = content.match(shopOrderRegexNew);
+    const foodOrderMatch = content.match(/\[FOOD_ORDER:(takeout|dineout)\|([^\]]+)\]/);
     const shopPayRequestMatch = content.match(shopPayRequestRegex);
     const callRecordMatch = content.match(callRecordRegex);
     const forwardedChatMatch = content.match(forwardedChatRegex);
@@ -699,6 +700,8 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
         
         return wrapper; // 直接返回，跳过后续的气泡组装逻辑
 
+    } else if (foodOrderMatch && window.MouxiFoodPicker?.renderOrderBubble) {
+        bubbleElement = window.MouxiFoodPicker.renderOrderBubble(foodOrderMatch[1], foodOrderMatch[2], timestamp, content);
     } else if (shopOrderMatchNew) {
         // 新版小票渲染 (普通订单)
         // [A为B下单了：配送方式|总价|商品名 x数量]
@@ -785,6 +788,7 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
                 </div>
             </div>
         `;
+        window.MouxiFoodPicker?.enhanceLegacyReceipt?.(bubbleElement, itemsStr);
 
     } else if (shopPayRequestMatch) {
         // 代付请求小票渲染
@@ -3821,6 +3825,12 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         }
         
         if (chatType === 'private') systemPrompt += peekWallet.chatContext(chat, historySlice);
+        if (chatType === 'private' && window.MouxiFoodPicker?.prepareChatContext) {
+            try {
+                const foodCtx = await window.MouxiFoodPicker.prepareChatContext(chat, historySlice);
+                if (foodCtx) systemPrompt += '\n' + foodCtx + '\n';
+            } catch (e) { console.warn('[FoodPicker] prepareChatContext failed:', e); }
+        }
         const lastCall = [...(chat.callHistory || [])].reverse().find(record => record.status);
         if (lastCall) {
             const status = { connected: '已接通', ended: '已接通后结束', missed: '未接', rejected: '已拒接', cancelled: '已取消、未接通' };

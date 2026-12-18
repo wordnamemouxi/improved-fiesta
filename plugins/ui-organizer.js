@@ -176,6 +176,14 @@
                 </div>
                 <span class="mr-pill">管理 ›</span>
               </button>
+              <button class="mr-card wide" id="mr-go-food" type="button">
+                <div style="flex:1;">
+                  <div class="mr-num">V · FOOD PICKER</div>
+                  <div class="mr-title">选外卖 / 出去吃</div>
+                  <div class="mr-meta">${window.MouxiFoodPicker?.getSummaryMeta?.() || '聊天提到点外卖/出去吃无感触发 · 绝不碰付款'}</div>
+                </div>
+                <span class="mr-pill">设置 ›</span>
+              </button>
             </div>
           </div>
         </div>`;
@@ -202,6 +210,11 @@
             if (window.SystemSchedulePlugin?.openScreen) window.SystemSchedulePlugin.openScreen();
             else if (window.MouxiSystemSchedule?.openPanel) window.MouxiSystemSchedule.openPanel(cid);
             else if (typeof showToast === 'function') showToast('闹钟与日历模块未加载');
+        });
+        el.querySelector('#mr-go-food')?.addEventListener('click', () => {
+            closeSpace();
+            if (window.MouxiFoodPicker?.openSettingsModal) window.MouxiFoodPicker.openSettingsModal();
+            else if (typeof showToast === 'function') showToast('选外卖模块未加载');
         });
 
         el.classList.add('open');

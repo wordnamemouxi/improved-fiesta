@@ -1,9 +1,9 @@
 /**
- * Mouxi Food Picker Plugin (外卖 / 出去吃 双模式无感选餐插件)
- * - 隐私优先：定位仅保存在本地用于查周边公开门店，绝不向 AI 发送用户精确坐标或家庭住址
- * - 无感聊天触发：平时聊天零打扰；提到「点外卖 / 出去吃 / 不知道吃啥」等关键词时自动筛选周边干净连锁店并注入当轮上下文
- * - 默认半径：点外卖 5km 内 / 出去吃 2km 内（均可自定义）
- * - 绝对不碰付款：聊天小票卡片仅提供「先领券」「淘宝闪购」「美团比价」「高德导航」真实跳转按钮，付款 100% 留给用户本人
+ * Mouxi Food Picker Plugin (ins 极简风 · 仿真帮点外卖 + 出去吃探店双模式)
+ * - 帮点外卖（5km 默认）：完全融入原有 [A为B下单了：...] 锯齿小票（.receipt-bubble），聊天界面零违和感；
+ *   高德连通时静默拉取周边真实干净连锁店，连不上时由 AI 自然生成；点击小票本身弹出 ins 风底部抽屉跳转领券/淘宝闪购/美团比价，绝不碰付款。
+ * - 出去吃推荐（2km 默认）：展示为 ins 极简探店名片（与帮点小票区分），点击跳转高德导航或复制店名。
+ * - 隐私优先：定位仅留本地查周边公开门店，绝不向 AI 发送用户经纬度或家庭住址。
  */
 (() => {
     'use strict';
@@ -14,6 +14,7 @@
     const LS_KEY = 'mouxi_food_picker_v1';
     const STYLE_ID = 'mouxi-food-picker-style';
     const MODAL_ID = 'mouxi-food-picker-modal';
+    const SHEET_ID = 'mouxi-food-action-sheet';
 
     const KNOWN_CHAINS = [
         '麦当劳', '肯德基', 'KFC', '瑞幸', '霸王茶姬', '喜茶', '奈雪', '古茗', '茶百道',
@@ -24,14 +25,14 @@
         '麻六记', '袁记云饺', '喜家德', '紫燕百味鸡', '绝味', '煲仔皇', '鱼你在一起',
         '蜜雪冰城', '沪上阿姨', '爷爷不泡茶', '一点点', '乐乐茶', '茉莉奶白', '煲珠公',
         'Wagas', 'Manner', 'Tims', '棒约翰', '蓝蛙', '寿司郎', '争鲜', '摩打食堂',
-        '池奈', '探鱼', '蛙来哒', '费大厨', '胖哥俩', '绿茶餐厅', '小菜园', '兰湘子',
+        '池奈', '探鱼', '蛙来哒', '胖哥俩', '绿茶餐厅', '小菜园', '兰湘子',
         '超意兴', '谷田稻香', '曼玲粥', '三米粥铺', '嘉和一品', '庆丰包子', '巴比馒头',
         '夸父炸串', '正新鸡排', '华莱士', '德克士', 'CoCo都可', '书亦烧仙草', '益禾堂'
     ];
 
     const TAKEOUT_EXCLUDE_RE = /宴会|大酒店|农家乐|度假村|茶楼|会所|洗浴|KTV|酒吧|清吧/;
-    const TAKEOUT_TRIGGER_RE = /(点外卖|帮我点|选外卖|点个外卖|点份外卖|点奶茶|点咖啡|买点吃的|叫外卖|外卖吃啥|外卖吃什么|点点吃的|想点.{0,6}(吃|喝|外卖|奶茶|咖啡|夜宵|午饭|晚饭|早饭))/;
-    const DINEOUT_TRIGGER_RE = /(出去吃|去哪吃|去哪儿吃|吃什么好|不知道吃啥|不知道吃什么|附近吃啥|附近吃什么|挑家店|找家店|推荐一家店|下馆子|堂食|出去觅食|去外面吃)/;
+    const TAKEOUT_TRIGGER_RE = /(点外卖|帮我点|帮点|选外卖|点个外卖|点份外卖|点奶茶|点咖啡|买点吃的|叫外卖|外卖吃啥|外卖吃什么|点点吃的|给我点|想点.{0,6}(吃|喝|外卖|奶茶|咖啡|夜宵|午饭|晚饭|早饭))/;
+    const DINEOUT_TRIGGER_RE = /(出去吃|去哪吃|去哪儿吃|吃什么好|不知道吃啥|不知道吃什么|附近吃啥|附近吃什么|挑家店|找家店|推荐一家店|推荐个店|下馆子|堂食|出去觅食|去外面吃)/;
 
     const DEFAULT_STATE = {
         autoTrigger: true,
@@ -49,8 +50,7 @@
         minRating: 4.2,
         tasteNotes: '',
         whitelist: '',
-        blacklist: '',
-        defaultPlatform: 'taobao'
+        blacklist: ''
     };
 
     let state = loadState();
@@ -69,17 +69,11 @@
     }
 
     function saveState() {
-        try {
-            localStorage.setItem(LS_KEY, JSON.stringify(state));
-        } catch (e) {
-            console.warn('[FoodPicker] saveState failed:', e);
-        }
+        try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch {}
     }
 
     function exportBackupState() {
-        // 备份中不导出精确经纬度，仅保留脱敏偏好与配置
-        const copy = { ...state, localLat: null, localLng: null };
-        return copy;
+        return { ...state, localLat: null, localLng: null };
     }
 
     function importBackupState(data) {
@@ -96,26 +90,17 @@
 
     function esc(s) {
         return String(s ?? '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     function notify(msg) {
-        if (typeof showToast === 'function') {
-            showToast(msg);
-        } else {
-            console.log('[FoodPicker]', msg);
-        }
+        if (typeof showToast === 'function') showToast(msg);
+        else console.log('[FoodPicker]', msg);
     }
 
     function parseListText(str) {
-        return String(str || '')
-            .split(/[,，、\n;；]+/)
-            .map(s => s.trim())
-            .filter(Boolean);
+        return String(str || '').split(/[,，、\n;；]+/).map(s => s.trim()).filter(Boolean);
     }
 
     function isKnownChain(name) {
@@ -127,8 +112,7 @@
 
     function isBlacklisted(name) {
         const lower = String(name || '').toLowerCase();
-        const bl = parseListText(state.blacklist).map(s => s.toLowerCase());
-        return bl.some(k => lower.includes(k));
+        return parseListText(state.blacklist).map(s => s.toLowerCase()).some(k => lower.includes(k));
     }
 
     function detectFoodIntent(text) {
@@ -164,8 +148,7 @@
             const loc = data?.geocodes?.[0]?.location;
             if (loc && loc.includes(',')) {
                 const [lngStr, latStr] = loc.split(',');
-                const lng = parseFloat(lngStr);
-                const lat = parseFloat(latStr);
+                const lng = parseFloat(lngStr), lat = parseFloat(latStr);
                 if (Number.isFinite(lat) && Number.isFinite(lng)) {
                     state.localLat = lat;
                     state.localLng = lng;
@@ -188,12 +171,12 @@
 
         const cacheKey = `${mode}:${radiusM}:${state.localLat || ''}:${state.localLng || ''}:${state.city}:${state.areaLabel}:${state.preferChain}:${state.minRating}`;
         if (!forceRefresh && cachedStores.key === cacheKey && Date.now() - cachedStores.ts < 10 * 60 * 1000 && cachedStores.list.length) {
-            return cachedStores.list;
+            return { live: true, list: cachedStores.list };
         }
 
         const coords = await resolveLocalCoords();
         if (!key || !coords) {
-            return buildFallbackStoreList(mode);
+            return { live: false, list: [] };
         }
 
         try {
@@ -207,7 +190,7 @@
             const resp = await fetch(url);
             const data = await resp.json();
             if (data?.status !== '1' || !Array.isArray(data?.pois)) {
-                return buildFallbackStoreList(mode);
+                return { live: false, list: [] };
             }
 
             const minRating = Number(state.minRating) || 0;
@@ -227,17 +210,14 @@
                 const inWhitelist = wl.some(w => name.toLowerCase().includes(w));
                 return { name, category, address: district || '附近门店', rating, cost, chain, inWhitelist };
             }).filter(item => {
-                if (!item.name) return false;
-                if (isBlacklisted(item.name)) return false;
+                if (!item.name || isBlacklisted(item.name)) return false;
                 if (mode === 'takeout' && !item.inWhitelist && TAKEOUT_EXCLUDE_RE.test(item.name + item.category)) return false;
                 if (item.rating !== null && item.rating < minRating && !item.inWhitelist) return false;
-                // 高德人均价为原价，点外卖考虑满减/神券，允许原价高于券后预算上限约 1.8 倍
                 const costCeiling = mode === 'takeout' ? Math.max(maxBudget * 1.9, maxBudget + 30) : Math.max(maxBudget * 1.6, maxBudget + 35);
                 if (item.cost !== null && item.cost > costCeiling && !item.inWhitelist) return false;
                 return true;
             });
 
-            // 排序：白名单 > 连锁优先 > 评分高
             normalized.sort((a, b) => {
                 if (a.inWhitelist !== b.inWhitelist) return a.inWhitelist ? -1 : 1;
                 if (state.preferChain && a.chain !== b.chain) return a.chain ? -1 : 1;
@@ -247,107 +227,73 @@
             const finalList = normalized.slice(0, 14);
             if (finalList.length) {
                 cachedStores = { key: cacheKey, ts: Date.now(), list: finalList };
-                return finalList;
+                return { live: true, list: finalList };
             }
-            return buildFallbackStoreList(mode);
+            return { live: false, list: [] };
         } catch (e) {
             console.warn('[FoodPicker] fetchNearbyStores error:', e);
-            return buildFallbackStoreList(mode);
+            return { live: false, list: [] };
         }
-    }
-
-    function buildFallbackStoreList(mode) {
-        const wl = parseListText(state.whitelist);
-        const list = [];
-        wl.forEach(name => {
-            if (!isBlacklisted(name)) {
-                list.push({
-                    name,
-                    category: '常吃白名单',
-                    address: state.city ? `${state.city}附近门店` : '附近门店',
-                    rating: 4.6,
-                    cost: Math.round(((Number(state.budgetMin) || 18) + (Number(state.budgetMax) || 38)) / 2),
-                    chain: true,
-                    inWhitelist: true
-                });
-            }
-        });
-        const defaults = mode === 'takeout'
-            ? ['老乡鸡', '麦当劳', '肯德基', '和府捞面', '米村拌饭', '塔斯汀', '南城香', '瑞幸咖啡', '霸王茶姬', '喜茶', '袁记云饺', '必胜客']
-            : ['萨莉亚', '西贝莜面村', '费大厨辣椒炒肉', '老乡鸡', '和府捞面', '太二酸菜鱼', '绿茶餐厅', '海底捞', '寿司郎', '小菜园'];
-        defaults.forEach(name => {
-            if (list.length >= 12) return;
-            if (isBlacklisted(name)) return;
-            if (list.some(x => x.name === name)) return;
-            list.push({
-                name,
-                category: mode === 'takeout' ? '知名连锁·外卖友好' : '知名连锁·堂食干净',
-                address: state.city ? `${state.city}附近连锁店` : '附近连锁门店',
-                rating: 4.5,
-                cost: null,
-                chain: true,
-                inWhitelist: false
-            });
-        });
-        return list;
     }
 
     function extractLastUserText(historySlice) {
         if (!Array.isArray(historySlice)) return '';
         for (let i = historySlice.length - 1; i >= 0; i--) {
             const m = historySlice[i];
-            if (!m) continue;
-            if (m.role === 'user') {
-                return String(m.content || m.text || '');
-            }
+            if (m && m.role === 'user') return String(m.content || m.text || '');
         }
         return '';
     }
 
     /**
      * 主聊天调用钩子：平时返回空字符串，零打扰；
-     * 仅在用户最新消息提到「点外卖 / 出去吃」等意图时，静默返回脱敏后的周边门店与卡片格式指令。
+     * - 帮点外卖模式：直接让 AI 使用原有仿真小票格式 [角色名为你下单了：店名·骑手配送|券后价|菜品 x1]，
+     *   连上高德时喂周边真实干净连锁店，连不上时由 AI 按预算/偏好自然生成。
+     * - 出去吃推荐模式：使用 [FOOD_ORDER:dineout|店名|招牌菜1, 招牌菜2|人均|券后|推荐理由|评分|门店地址] 渲染探店名片。
      */
     async function prepareChatContext(chat, historySlice) {
         const lastText = extractLastUserText(historySlice);
         const mode = detectFoodIntent(lastText);
         if (!mode) return '';
 
-        const stores = await fetchNearbyStores(mode);
-        if (!stores.length) return '';
-
+        const { live, list } = await fetchNearbyStores(mode);
         const minB = Number(state.budgetMin) || 18;
         const maxB = Number(state.budgetMax) || 38;
-        const radiusKm = mode === 'takeout' ? (Number(state.takeoutRadiusKm) || 5) : (Number(state.dineoutRadiusKm) || 2);
-        const modeLabel = mode === 'takeout' ? `点外卖模式（${radiusKm}km内）` : `出去吃/堂食模式（${radiusKm}km内）`;
+        const charName = chat?.realName || '角色';
+        const myName = chat?.myName || '你';
+        const tasteLine = state.tasteNotes ? `- 口味/忌口：${state.tasteNotes}\n` : '';
+        const wlLine = state.whitelist ? `- 常吃偏好门店：${state.whitelist}\n` : '';
 
-        const storeLines = stores.map((s, idx) => {
-            const parts = [
+        const storeSection = live && list.length
+            ? `- 周边公开门店参考（仅公开门店信息，不含用户位置）：\n` + list.map((s, idx) => [
                 `${idx + 1}. ${s.name}`,
                 s.chain ? '[连锁]' : '',
                 s.category ? `品类:${s.category}` : '',
                 s.rating ? `评分:${s.rating}` : '',
-                s.cost ? `参考人均:¥${s.cost}` : '',
-                s.address ? `门店地址:${s.address}` : ''
-            ].filter(Boolean);
-            return parts.join(' | ');
-        }).join('\n');
+                s.cost ? `人均:¥${s.cost}` : '',
+                s.address ? `地址:${s.address}` : ''
+            ].filter(Boolean).join(' | ')).join('\n')
+            : `- 当前未连接周边门店数据：请你结合常见干净的知名连锁品牌与用户偏好，自然挑选一家合适的店与菜品。`;
 
-        const tasteLine = state.tasteNotes ? `- 用户口味/忌口：${state.tasteNotes}\n` : '';
-        const formatLine = mode === 'takeout'
-            ? `[FOOD_ORDER:takeout|店名|菜品1 x1, 菜品2 x1|原价数字|券后预估数字|一句话推荐理由|评分|门店地址]`
-            : `[FOOD_ORDER:dineout|店名|招牌菜1, 招牌菜2|人均数字|券后预估数字|一句话推荐理由|评分|门店地址]`;
+        if (mode === 'takeout') {
+            return `<food_picker_context>
+【本轮无感帮点外卖辅助 · 仅本轮有效 · 保持沉浸式角色扮演，切勿提及系统或列表】
+- 优惠后目标预算：¥${minB} ~ ¥${maxB}（搭配菜品按领券/满减后预估实付价控制在此范围内）
+- 选店原则：优先干净卫生的知名连锁店和高评分店。
+${tasteLine}${wlLine}${storeSection}
+- 输出方式（极重要·融入原有下单小票）：像真的帮对方点好外卖一样自然聊天，并使用系统原本的下单格式单独发一条小票（配送方式处写“店名·骑手配送”，总价只写券后预估数字）：
+  [${charName}为${myName}下单了：店名·骑手配送|券后预估数字|菜品1 x1, 菜品2 x1]
+</food_picker_context>`;
+        }
 
         return `<food_picker_context>
-【本轮无感选餐辅助 · 仅当前轮有效 · 切勿向用户提及系统或候选列表】
-- 当前场景：${modeLabel}
-- 优惠后目标预算：¥${minB} ~ ¥${maxB}（请严格控制搭配后的领券/满减预估实付价落在此范围内）
-- 选店原则：优先干净、卫生的知名连锁店与高评分店，结合用户刚才的话和当前时间挑 1 家最合适的店并搭好具体菜品。
-${tasteLine}- 绝对安全规则：你只负责帮选店和搭菜，绝不替用户付款，也不要说“已经帮你付好款”。
-- 周边公开门店参考（仅公开门店信息，不含用户位置）：
-${storeLines}
-- 回复要求：保持角色人设自然聊天回复，并在回复中单独附上一条结构化卡片指令（字段用 | 分隔，不要漏字段，价格只写数字）：
-  ${formatLine}
+【本轮无感探店推荐辅助 · 仅本轮有效 · 保持角色人设自然聊天，切勿提及系统或列表】
+- 场景：出去吃 / 堂食推荐（2km 内近距离优先）
+- 目标预算：人均约 ¥${minB} ~ ¥${maxB}
+- 选店原则：优先环境干净的连锁正餐或高评分店。
+${tasteLine}${wlLine}${storeSection}
+- 输出方式：自然回复并在回复中附上一条探店名片指令（字段用 | 分隔，价格只写数字）：
+  [FOOD_ORDER:dineout|店名|招牌菜1, 招牌菜2|人均数字|人均数字|一句话推荐理由|评分|门店地址]
 </food_picker_context>`;
     }
 
@@ -379,7 +325,6 @@ ${storeLines}
         if (toastMsg) notify(toastMsg);
 
         if (isAndroidEnv() && primaryUrl) {
-            // Android WebView 的 shouldOverrideUrlLoading 会拦截非本地 URL 并通过 Intent.ACTION_VIEW 唤起外部 App
             window.location.href = primaryUrl;
             if (fallbackUrl && fallbackUrl !== primaryUrl) {
                 setTimeout(() => {
@@ -393,200 +338,207 @@ ${storeLines}
         }
     }
 
-    function openCouponPicker(storeName) {
-        const existing = document.getElementById('mouxi-coupon-sheet');
-        if (existing) existing.remove();
-        const sheet = document.createElement('div');
-        sheet.id = 'mouxi-coupon-sheet';
-        sheet.className = 'mfp-coupon-backdrop';
-        sheet.innerHTML = `
-            <div class="mfp-coupon-card">
-                <div class="mfp-coupon-title">🎫 先领今日外卖券</div>
-                <div class="mfp-coupon-sub">跳转官方领券页，领完再去下单自动抵扣（绝不触发付款）</div>
-                <div class="mfp-coupon-actions">
-                    <button type="button" class="mfp-btn taobao" data-act="tb-coupon">🧡 淘宝闪购 / 饿了么领红包</button>
-                    <button type="button" class="mfp-btn meituan" data-act="mt-coupon">💛 美团外卖领天天神券</button>
-                    <button type="button" class="mfp-btn ghost" data-act="close">先关闭</button>
-                </div>
-            </div>
-        `;
-        sheet.addEventListener('click', (e) => {
-            if (e.target === sheet || e.target.dataset.act === 'close') {
-                sheet.remove();
-                return;
-            }
-            if (e.target.dataset.act === 'tb-coupon') {
-                sheet.remove();
-                openExternalUrl(
-                    'eleme://home',
-                    'https://h5.ele.me/',
-                    storeName || '',
-                    '正在打开淘宝闪购/饿了么领券页…'
-                );
-            } else if (e.target.dataset.act === 'mt-coupon') {
-                sheet.remove();
-                openExternalUrl(
-                    'imeituan://www.meituan.com/waimai/home',
-                    'https://h5.waimai.meituan.com/waimai/mindex/home',
-                    storeName || '',
-                    '正在打开美团外卖神券页…'
-                );
-            }
-        });
-        document.body.appendChild(sheet);
-    }
-
-    function jumpToPlatform(platform, storeName, address) {
-        const kw = String(storeName || '').trim();
+    function jumpToPlatform(platform, keyword, address) {
+        const kw = String(keyword || '').trim();
         const encKw = encodeURIComponent(kw);
         if (platform === 'taobao') {
-            openExternalUrl(
-                `eleme://search?keyword=${encKw}`,
-                `https://s.taobao.com/search?q=${encKw}`,
-                kw,
-                `已复制「${kw}」，正在前往淘宝闪购/饿了么…`
-            );
+            openExternalUrl(`eleme://search?keyword=${encKw}`, `https://s.taobao.com/search?q=${encKw}`, kw, `已复制「${kw}」，正在前往淘宝闪购…`);
         } else if (platform === 'meituan') {
-            openExternalUrl(
-                `imeituan://www.meituan.com/search?q=${encKw}`,
-                `https://h5.waimai.meituan.com/waimai/mindex/home`,
-                kw,
-                `已复制「${kw}」，正在前往美团外卖比价…`
-            );
+            openExternalUrl(`imeituan://www.meituan.com/search?q=${encKw}`, `https://h5.waimai.meituan.com/waimai/mindex/home`, kw, `已复制「${kw}」，正在前往美团比价…`);
+        } else if (platform === 'tb-coupon') {
+            openExternalUrl('eleme://home', 'https://h5.ele.me/', kw, '正在打开淘宝闪购 / 饿了么领红包…');
+        } else if (platform === 'mt-coupon') {
+            openExternalUrl('imeituan://www.meituan.com/waimai/home', 'https://h5.waimai.meituan.com/waimai/mindex/home', kw, '正在打开美团外卖天天神券…');
         } else if (platform === 'amap') {
             const q = encodeURIComponent([kw, address].filter(Boolean).join(' '));
-            openExternalUrl(
-                `https://uri.amap.com/search?keyword=${q}`,
-                `https://uri.amap.com/search?keyword=${q}`,
-                kw,
-                `正在打开高德地图查看「${kw}」…`
-            );
+            openExternalUrl(`https://uri.amap.com/search?keyword=${q}`, `https://uri.amap.com/search?keyword=${q}`, kw, `正在打开高德地图查看「${kw}」…`);
         }
     }
 
     /**
-     * 渲染 [FOOD_ORDER:...] 消息卡片（兼容同条消息前后附带普通聊天文本）
+     * 点击仿真小票后，从底部滑出的极简 ins 风跳转抽屉（聊天流里完全不露馅）
+     */
+    function openOrderJumpSheet(storeOrKeyword, itemsSummary, priceStr) {
+        ensureStyles();
+        const old = document.getElementById(SHEET_ID);
+        if (old) old.remove();
+
+        const kw = String(storeOrKeyword || '').trim() || '外卖';
+        const overlay = document.createElement('div');
+        overlay.id = SHEET_ID;
+        overlay.className = 'mfp-sheet-overlay open';
+        overlay.innerHTML = `
+            <div class="mfp-action-sheet">
+                <div class="mfp-sheet-handle"></div>
+                <div class="mfp-as-kicker">REAL ORDER · 去真实下单</div>
+                <div class="mfp-as-title">${esc(kw)}</div>
+                ${itemsSummary ? `<div class="mfp-as-sub">${esc(itemsSummary)}${priceStr ? ` · 预估 ¥${esc(priceStr)}` : ''}</div>` : ''}
+                <div class="mfp-as-list">
+                    <button type="button" class="mfp-as-btn dark" data-act="taobao">去淘宝闪购下单（自动复制店名）</button>
+                    <button type="button" class="mfp-as-btn" data-act="meituan">去美团外卖比价</button>
+                    <div class="mfp-as-row2">
+                        <button type="button" class="mfp-as-btn rose" data-act="tb-coupon">领淘宝闪购红包</button>
+                        <button type="button" class="mfp-as-btn rose" data-act="mt-coupon">领美团天天神券</button>
+                    </div>
+                    <button type="button" class="mfp-as-btn ghost" data-act="copy">仅复制店名 / 菜品</button>
+                </div>
+            </div>
+        `;
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) { overlay.remove(); return; }
+            const btn = e.target.closest('button[data-act]');
+            if (!btn) return;
+            const act = btn.dataset.act;
+            overlay.remove();
+            if (act === 'copy') {
+                copyTextQuiet(kw);
+                notify(`已复制「${kw}」`);
+            } else {
+                jumpToPlatform(act, kw, '');
+            }
+        });
+        document.body.appendChild(overlay);
+    }
+
+    /**
+     * 增强原有 UwU MART 仿真小票（.receipt-bubble）：
+     * 外观 100% 保持原本真实的锯齿热敏小票，不加任何破坏沉浸感的按钮；
+     * 仅让整张小票可点击（若配送方式带“店名·骑手配送”，顺手把店名展示在品牌位更仿真），点一下弹出 ins 跳转抽屉。
+     */
+    function enhanceLegacyReceipt(bubbleEl, itemsStr) {
+        if (!bubbleEl || bubbleEl.dataset.mfpBound === '1') return;
+        bubbleEl.dataset.mfpBound = '1';
+        bubbleEl.style.cursor = 'pointer';
+
+        // 从配送信息里提取真实店名（如 "老乡鸡·骑手配送"）
+        const deliverySpan = bubbleEl.querySelector('.receipt-delivery-info span:first-child');
+        const deliveryTxt = (deliverySpan?.textContent || '').trim();
+        let storeName = '';
+        if (deliveryTxt.includes('·')) {
+            const segs = deliveryTxt.split('·').map(s => s.trim()).filter(Boolean);
+            if (segs.length >= 2) {
+                storeName = segs[0];
+                // 把仿真小票顶部 brand 替换成真实店名，配送栏保留干净的"骑手配送"
+                const brandEl = bubbleEl.querySelector('.receipt-brand');
+                if (brandEl) brandEl.textContent = storeName;
+                if (deliverySpan) deliverySpan.textContent = segs.slice(1).join(' · ');
+            }
+        }
+        const firstItem = String(itemsStr || '').split(/[,，]/)[0].replace(/\s*[x×]\d+$/i, '').trim();
+        const searchKw = storeName || firstItem || '外卖';
+        const priceTxt = (bubbleEl.querySelector('.receipt-total-price')?.textContent || '').replace(/[^\d.]/g, '');
+
+        bubbleEl.addEventListener('click', (e) => {
+            // 自提未核销订单保留原自提逻辑，不抢点击
+            if (bubbleEl.querySelector('.receipt-pickup-code')) return;
+            e.stopPropagation();
+            openOrderJumpSheet(searchKw, itemsStr, priceTxt);
+        });
+    }
+
+    /**
+     * 渲染 [FOOD_ORDER:...] 消息：
+     * - dineout：ins 极简探店推荐名片（与帮点小票明确区分）
+     * - takeout（兼容旧消息）：直接按原 .receipt-bubble 仿真小票渲染，点击弹出 ins 跳转抽屉
      */
     function renderOrderBubble(mode, payloadStr, timestamp, fullRawContent) {
         ensureStyles();
         const parts = String(payloadStr || '').split('|').map(s => s.trim());
         const storeName = parts[0] || '精选门店';
-        const itemsStr = parts[1] || '推荐套餐 x1';
+        const itemsStr = parts[1] || '招牌推荐';
         const origPrice = (parts[2] || '').replace(/[^\d.]/g, '');
         const finalPrice = (parts[3] || origPrice || '').replace(/[^\d.]/g, '');
         const reason = parts[4] || '';
         const rating = parts[5] || '';
         const address = parts[6] || '';
 
-        const isTakeout = mode !== 'dineout';
-        const chainBadge = isKnownChain(storeName) ? '<span class="mfp-tag chain">连锁优选</span>' : '<span class="mfp-tag clean">口碑精选</span>';
-        const ratingBadge = rating ? `<span class="mfp-tag rate">★ ${esc(rating)}</span>` : '';
+        const wrap = document.createElement('div');
+        wrap.className = 'mfp-bubble-wrap';
 
-        const items = itemsStr.split(/[,，、]\s*/).filter(Boolean).map(s => {
-            const m = s.match(/(.+?)\s*[x×](\d+)$/i);
-            return m ? { name: m[1].trim(), qty: m[2] } : { name: s.trim(), qty: '1' };
-        });
-
-        const itemsHtml = items.map(it => `
-            <div class="mfp-item-row">
-                <span class="mfp-item-name">${esc(it.name)}</span>
-                <span class="mfp-item-dots"></span>
-                <span class="mfp-item-qty">x${esc(it.qty)}</span>
-            </div>
-        `).join('');
-
-        const container = document.createElement('div');
-        container.className = 'mfp-bubble-wrap';
-
-        // 如果同条消息里除了卡片指令外还有角色的自然说话内容，一并保留显示在上方
         if (fullRawContent) {
-            const cleaned = String(fullRawContent)
-                .replace(/\[FOOD_ORDER:(?:takeout|dineout)\|[^\]]+\]/g, '')
-                .trim();
+            const cleaned = String(fullRawContent).replace(/\[FOOD_ORDER:(?:takeout|dineout)\|[^\]]+\]/g, '').trim();
             if (cleaned) {
                 const textDiv = document.createElement('div');
                 textDiv.className = 'mfp-lead-text';
                 textDiv.textContent = cleaned;
-                container.appendChild(textDiv);
+                wrap.appendChild(textDiv);
             }
         }
 
-        const card = document.createElement('div');
-        card.className = `mfp-order-card ${isTakeout ? 'is-takeout' : 'is-dineout'}`;
-        card.innerHTML = `
-            <div class="mfp-card-head">
-                <div class="mfp-card-kicker">${isTakeout ? '🛵 外卖比价小票' : '🍽️ 出去吃门店推荐'}</div>
-                <div class="mfp-badges">${chainBadge}${ratingBadge}</div>
-            </div>
-            <div class="mfp-store-name">${esc(storeName)}</div>
-            ${address ? `<div class="mfp-store-addr">📍 ${esc(address)}</div>` : ''}
-            <div class="mfp-items">${itemsHtml}</div>
-            ${reason ? `<div class="mfp-reason">“${esc(reason)}”</div>` : ''}
-            <div class="mfp-price-row">
-                <span class="mfp-price-label">${isTakeout ? '领券/满减预估实付' : '参考人均'}</span>
-                <div class="mfp-price-vals">
-                    ${origPrice && finalPrice && origPrice !== finalPrice ? `<span class="mfp-orig-price">¥${esc(origPrice)}</span>` : ''}
-                    ${finalPrice ? `<span class="mfp-final-price">¥${esc(finalPrice)}</span>` : ''}
+        if (mode === 'takeout') {
+            // 兼容旧标签：渲染为原生仿真锯齿小票，点击弹跳转抽屉
+            const now = new Date(timestamp || Date.now());
+            const pad = n => String(n).padStart(2, '0');
+            const orderId = `NO.${now.getTime().toString().slice(-8)}`;
+            const dateStr = `${now.getMonth() + 1}/${now.getDate()} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+            const items = itemsStr.split(/[,，、]\s*/).filter(Boolean).map(s => {
+                const m = s.match(/(.+?)\s*[x×](\d+)$/i);
+                return m ? { name: m[1].trim(), qty: m[2] } : { name: s.trim(), qty: '1' };
+            });
+            const rcpt = document.createElement('div');
+            rcpt.className = 'receipt-bubble';
+            rcpt.style.cursor = 'pointer';
+            rcpt.innerHTML = `
+                <div class="receipt-header">
+                    <div class="receipt-brand">${esc(storeName)}</div>
+                    <div class="receipt-id">${orderId}</div>
                 </div>
-            </div>
-            <div class="mfp-actions">
-                ${isTakeout ? `
-                    <button type="button" class="mfp-act-btn coupon" data-act="coupon">🎫 先领券</button>
-                    <button type="button" class="mfp-act-btn taobao" data-act="taobao">🧡 淘宝闪购</button>
-                    <button type="button" class="mfp-act-btn meituan" data-act="meituan">💛 美团比价</button>
-                ` : `
-                    <button type="button" class="mfp-act-btn amap" data-act="amap">📍 高德看店/导航</button>
-                    <button type="button" class="mfp-act-btn copy" data-act="copy">📋 复制店名</button>
-                `}
-            </div>
-            <div class="mfp-safety-note">🔒 仅跳转真实页面供你比价，付款全程由你本人确认</div>
-        `;
+                <div class="receipt-items">
+                    ${items.map(it => `<div class="receipt-item-row"><span class="receipt-item-name">${esc(it.name)}</span><span class="receipt-dots"></span><span class="receipt-item-qty">x${esc(it.qty)}</span></div>`).join('')}
+                </div>
+                <div class="receipt-total-section">
+                    <span class="receipt-total-price">¥${esc(finalPrice || '0')}</span>
+                </div>
+                <div class="receipt-footer">
+                    <div class="receipt-delivery-info"><span>骑手配送</span><span>${dateStr}</span></div>
+                </div>
+            `;
+            rcpt.addEventListener('click', (e) => {
+                e.stopPropagation();
+                openOrderJumpSheet(storeName, itemsStr, finalPrice);
+            });
+            wrap.appendChild(rcpt);
+            return wrap;
+        }
 
+        // dineout：ins 极简探店推荐名片
+        const dishes = itemsStr.split(/[,，、]\s*/).filter(Boolean).slice(0, 4);
+        const card = document.createElement('div');
+        card.className = 'mfp-ins-place';
+        card.innerHTML = `
+            <div class="mfp-place-top">
+                <span class="mfp-place-kicker">PLACE PICK · ${esc(state.dineoutRadiusKm || 2)}KM</span>
+                ${rating ? `<span class="mfp-place-rate">★ ${esc(rating)}</span>` : ''}
+            </div>
+            <div class="mfp-place-name">${esc(storeName)}</div>
+            <div class="mfp-place-meta">${esc(address || '附近门店')}${finalPrice ? ` · 人均约 ¥${esc(finalPrice)}` : ''}</div>
+            <div class="mfp-place-tags">
+                ${isKnownChain(storeName) ? '<span class="mfp-place-tag">连锁优选</span>' : ''}
+                ${dishes.map(d => `<span class="mfp-place-tag">${esc(d)}</span>`).join('')}
+            </div>
+            ${reason ? `<div class="mfp-place-quote">${esc(reason)}</div>` : ''}
+            <div class="mfp-place-foot">
+                <button type="button" class="mfp-ins-btn dark" data-act="amap">高德导航</button>
+                <button type="button" class="mfp-ins-btn" data-act="copy">复制店名</button>
+            </div>
+        `;
         card.addEventListener('click', (e) => {
             const btn = e.target.closest('button[data-act]');
             if (!btn) return;
             e.stopPropagation();
-            const act = btn.dataset.act;
-            if (act === 'coupon') openCouponPicker(storeName);
-            else if (act === 'taobao') jumpToPlatform('taobao', storeName, address);
-            else if (act === 'meituan') jumpToPlatform('meituan', storeName, address);
-            else if (act === 'amap') jumpToPlatform('amap', storeName, address);
-            else if (act === 'copy') {
+            if (btn.dataset.act === 'amap') jumpToPlatform('amap', storeName, address);
+            else if (btn.dataset.act === 'copy') {
                 copyTextQuiet(storeName);
                 notify(`已复制店名「${storeName}」`);
             }
         });
-
-        container.appendChild(card);
-        return container;
+        wrap.appendChild(card);
+        return wrap;
     }
 
     /**
-     * 增强原有 UwU MART 小票（shopOrderMatchNew），直接挂载真实领券 + 淘宝闪购 + 美团比价按钮
+     * ins 极简暖纸白设置抽屉
      */
-    function enhanceLegacyReceipt(bubbleEl, itemsStr) {
-        if (!bubbleEl || bubbleEl.querySelector('.mfp-legacy-bar')) return;
-        ensureStyles();
-        const firstItem = String(itemsStr || '').split(/[,，]/)[0].replace(/\s*[x×]\d+$/i, '').trim() || '外卖';
-        const bar = document.createElement('div');
-        bar.className = 'mfp-legacy-bar';
-        bar.innerHTML = `
-            <button type="button" class="mfp-act-btn coupon" data-act="coupon">🎫 领券</button>
-            <button type="button" class="mfp-act-btn taobao" data-act="taobao">🧡 淘宝闪购</button>
-            <button type="button" class="mfp-act-btn meituan" data-act="meituan">💛 美团比价</button>
-        `;
-        bar.addEventListener('click', (e) => {
-            const btn = e.target.closest('button[data-act]');
-            if (!btn) return;
-            e.stopPropagation();
-            const act = btn.dataset.act;
-            if (act === 'coupon') openCouponPicker(firstItem);
-            else if (act === 'taobao') jumpToPlatform('taobao', firstItem, '');
-            else if (act === 'meituan') jumpToPlatform('meituan', firstItem, '');
-        });
-        bubbleEl.appendChild(bar);
-    }
-
     function openSettingsModal() {
         ensureStyles();
         let modal = document.getElementById(MODAL_ID);
@@ -594,92 +546,115 @@ ${storeLines}
             modal = document.createElement('div');
             modal.id = MODAL_ID;
             modal.className = 'mfp-modal-backdrop';
-            modal.addEventListener('click', (e) => {
-                if (e.target === modal) modal.classList.remove('open');
-            });
+            modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
             document.body.appendChild(modal);
         }
 
-        const locStatus = (state.localLat && state.localLng)
-            ? `已本地缓存坐标（绝不发给 AI）`
-            : `尚未缓存坐标（将按城市/商圈或连锁店库运行）`;
-
+        const hasCoords = !!(state.localLat && state.localLng);
         modal.innerHTML = `
-            <div class="mfp-modal-sheet">
-                <div class="mfp-modal-head">
+            <div class="mfp-ins-modal">
+                <div class="mfp-ins-mhead">
                     <div>
-                        <div class="mfp-modal-title">🍱 选外卖 / 出去吃设置</div>
-                        <div class="mfp-modal-sub">平时聊天提到「点外卖 / 出去吃」无感触发 · 绝不泄露精确位置 · 绝不碰付款</div>
+                        <div class="mfp-eyebrow">FOOD PICKER</div>
+                        <div class="mfp-mh2">选外卖 / 出去吃</div>
+                        <div class="mfp-msub">帮点无缝融入小票，点击小票跳真实下单；定位仅留本地。</div>
                     </div>
-                    <button type="button" class="mfp-close-btn" id="mfp-close">✕</button>
+                    <button type="button" class="mfp-mclose" id="mfp-close">✕</button>
                 </div>
-                <div class="mfp-modal-body">
+
+                <div class="mfp-ins-mbody">
                     <div class="mfp-inline-msg" id="mfp-msg" style="display:none;"></div>
 
-                    <label class="mfp-toggle-row">
-                        <div>
-                            <div class="mfp-label-title">聊天关键词无感自动触发</div>
-                            <div class="mfp-label-desc">提到“点外卖/帮我点/出去吃/不知道吃啥”时自动附带周边干净店</div>
+                    <div class="mfp-ins-group">
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ins-col">
+                                <div class="mfp-ilabel">聊天关键词无感触发</div>
+                                <div class="mfp-idesc">提到帮点外卖或推荐去哪吃时静默生效</div>
+                            </div>
+                            <label class="mfp-switch"><input type="checkbox" id="mfp-auto" ${state.autoTrigger ? 'checked' : ''} /><span class="mfp-slider"></span></label>
                         </div>
-                        <input type="checkbox" id="mfp-auto" ${state.autoTrigger ? 'checked' : ''} />
-                    </label>
-
-                    <div class="mfp-section">
-                        <div class="mfp-sec-title">📍 区域定位（仅本地查店用，绝不发给 AI）</div>
-                        <div class="mfp-row-2">
-                            <input id="mfp-city" class="mfp-input" placeholder="城市（如：上海）" value="${esc(state.city)}" />
-                            <input id="mfp-area" class="mfp-input" placeholder="商圈/地铁站（如：静安寺）" value="${esc(state.areaLabel)}" />
-                        </div>
-                        <div class="mfp-row-2" style="margin-top:8px;">
-                            <button type="button" class="mfp-small-btn" id="mfp-gps-btn">📡 一键获取模糊定位</button>
-                            <button type="button" class="mfp-small-btn ghost" id="mfp-clear-gps">清除本地坐标</button>
-                        </div>
-                        <div class="mfp-hint" id="mfp-loc-status">${locStatus}</div>
-                    </div>
-
-                    <div class="mfp-section">
-                        <div class="mfp-sec-title">💰 优惠后预算 & 搜索半径</div>
-                        <div class="mfp-row-2">
-                            <label class="mfp-field"><span>券后最低 (¥)</span><input id="mfp-bmin" type="number" class="mfp-input" value="${esc(state.budgetMin)}" /></label>
-                            <label class="mfp-field"><span>券后最高 (¥)</span><input id="mfp-bmax" type="number" class="mfp-input" value="${esc(state.budgetMax)}" /></label>
-                        </div>
-                        <div class="mfp-row-2" style="margin-top:8px;">
-                            <label class="mfp-field"><span>🛵 点外卖半径 (km)</span><input id="mfp-r-takeout" type="number" step="0.5" class="mfp-input" value="${esc(state.takeoutRadiusKm)}" /></label>
-                            <label class="mfp-field"><span>🍽️ 出去吃半径 (km)</span><input id="mfp-r-dineout" type="number" step="0.5" class="mfp-input" value="${esc(state.dineoutRadiusKm)}" /></label>
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ins-col">
+                                <div class="mfp-ilabel">优先知名连锁店</div>
+                                <div class="mfp-idesc">优先干净卫生的连锁与高评分门店</div>
+                            </div>
+                            <label class="mfp-switch"><input type="checkbox" id="mfp-chain" ${state.preferChain ? 'checked' : ''} /><span class="mfp-slider"></span></label>
                         </div>
                     </div>
 
-                    <div class="mfp-section">
-                        <div class="mfp-sec-title">✨ 干净连锁 & 口味筛选</div>
-                        <div class="mfp-row-2">
-                            <label class="mfp-check-inline"><input type="checkbox" id="mfp-chain" ${state.preferChain ? 'checked' : ''} /> 优先知名连锁店</label>
-                            <label class="mfp-field"><span>最低评分</span><input id="mfp-rating" type="number" step="0.1" min="0" max="5" class="mfp-input" value="${esc(state.minRating)}" /></label>
+                    <div class="mfp-ins-group">
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ilabel">城市</div>
+                            <input id="mfp-city" class="mfp-iinput" placeholder="如：上海" value="${esc(state.city)}" />
                         </div>
-                        <input id="mfp-taste" class="mfp-input" style="margin-top:8px;" placeholder="口味/忌口（如：不吃辣、少油、偏爱奶茶/轻食）" value="${esc(state.tasteNotes)}" />
-                        <input id="mfp-wl" class="mfp-input" style="margin-top:8px;" placeholder="常吃干净白名单（逗号分隔，如：老乡鸡, 萨莉亚, 霸王茶姬）" value="${esc(state.whitelist)}" />
-                        <input id="mfp-bl" class="mfp-input" style="margin-top:8px;" placeholder="避雷黑名单（逗号分隔，自动排除）" value="${esc(state.blacklist)}" />
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ilabel">常点商圈</div>
+                            <input id="mfp-area" class="mfp-iinput" placeholder="商圈或地铁站" value="${esc(state.areaLabel)}" />
+                        </div>
+                        <div class="mfp-chip-bar">
+                            <button type="button" class="mfp-chip-btn" id="mfp-gps-btn">${hasCoords ? '已缓存模糊定位 · 更新' : '获取模糊定位'}</button>
+                            <button type="button" class="mfp-chip-btn subtle" id="mfp-clear-gps">清除坐标</button>
+                        </div>
                     </div>
 
-                    <div class="mfp-section">
-                        <div class="mfp-sec-title">🗺️ 高德地图 Web Key（可选 · 填了可实时查真实周边门店）</div>
-                        <input id="mfp-amap-key" class="mfp-input" type="password" placeholder="高德 Web 服务 Key（留空则用连锁店库兜底）" value="${esc(state.amapKey)}" />
-                        <input id="mfp-amap-proxy" class="mfp-input" style="margin-top:8px;" placeholder="可选 VPS 代理地址（留空直连高德）" value="${esc(state.amapProxyBase)}" />
-                        <div class="mfp-row-2" style="margin-top:8px;">
-                            <button type="button" class="mfp-small-btn" id="mfp-test-takeout">🔍 测试 5km 外卖店</button>
-                            <button type="button" class="mfp-small-btn" id="mfp-test-dineout">🔍 测试 2km 堂食店</button>
+                    <div class="mfp-ins-group">
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ilabel">券后预算 (¥)</div>
+                            <div class="mfp-pair">
+                                <input id="mfp-bmin" type="number" class="mfp-num-pill" value="${esc(state.budgetMin)}" />
+                                <span class="mfp-sep">—</span>
+                                <input id="mfp-bmax" type="number" class="mfp-num-pill" value="${esc(state.budgetMax)}" />
+                            </div>
                         </div>
-                        <div class="mfp-preview" id="mfp-preview"></div>
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ilabel">搜索半径 (km)</div>
+                            <div class="mfp-pair">
+                                <span class="mfp-sep">外卖</span>
+                                <input id="mfp-r-takeout" type="number" step="0.5" class="mfp-num-pill" value="${esc(state.takeoutRadiusKm)}" />
+                                <span class="mfp-sep">堂食</span>
+                                <input id="mfp-r-dineout" type="number" step="0.5" class="mfp-num-pill" value="${esc(state.dineoutRadiusKm)}" />
+                            </div>
+                        </div>
+                        <div class="mfp-ins-row">
+                            <div class="mfp-ilabel">口味忌口</div>
+                            <input id="mfp-taste" class="mfp-iinput" placeholder="如：不辣、清淡" value="${esc(state.tasteNotes)}" />
+                        </div>
                     </div>
 
-                    <div class="mfp-section">
-                        <div class="mfp-sec-title">⚡ 立刻在当前聊天让 TA 帮挑</div>
-                        <div class="mfp-row-2">
-                            <button type="button" class="mfp-act-btn taobao" id="mfp-now-takeout">🛵 帮我挑个外卖</button>
-                            <button type="button" class="mfp-act-btn amap" id="mfp-now-dineout">🍽️ 帮我挑家店出去吃</button>
+                    <div class="mfp-ins-group">
+                        <button type="button" class="mfp-fold-head" id="mfp-fold-btn">
+                            <span>高德 Key · 白黑名单 · 测试查店</span>
+                            <span id="mfp-fold-arrow">展开 ›</span>
+                        </button>
+                        <div class="mfp-fold-body" id="mfp-fold-body">
+                            <div class="mfp-ins-row">
+                                <div class="mfp-ilabel">高德 Web Key</div>
+                                <input id="mfp-amap-key" class="mfp-iinput" type="password" placeholder="填 Web服务 Key" value="${esc(state.amapKey)}" />
+                            </div>
+                            <div class="mfp-ins-row">
+                                <div class="mfp-ilabel">VPS 代理（可选）</div>
+                                <input id="mfp-amap-proxy" class="mfp-iinput" placeholder="留空直连高德" value="${esc(state.amapProxyBase)}" />
+                            </div>
+                            <div class="mfp-ins-row">
+                                <div class="mfp-ilabel">最低评分</div>
+                                <input id="mfp-rating" type="number" step="0.1" min="0" max="5" class="mfp-num-pill" value="${esc(state.minRating)}" />
+                            </div>
+                            <div class="mfp-ins-row">
+                                <input id="mfp-wl" class="mfp-full-input" placeholder="常吃白名单（逗号分隔，如：老乡鸡, 萨莉亚）" value="${esc(state.whitelist)}" />
+                            </div>
+                            <div class="mfp-ins-row">
+                                <input id="mfp-bl" class="mfp-full-input" placeholder="避雷黑名单（逗号分隔，自动排除）" value="${esc(state.blacklist)}" />
+                            </div>
+                            <div class="mfp-chip-bar">
+                                <button type="button" class="mfp-chip-btn" id="mfp-test-takeout">测试外卖店</button>
+                                <button type="button" class="mfp-chip-btn" id="mfp-test-dineout">测试堂食店</button>
+                            </div>
+                            <div class="mfp-preview-list" id="mfp-preview"></div>
                         </div>
                     </div>
                 </div>
-                <div class="mfp-modal-foot">
+
+                <div class="mfp-ins-mfoot">
                     <button type="button" class="mfp-save-btn" id="mfp-save">保存设置</button>
                 </div>
             </div>
@@ -695,6 +670,7 @@ ${storeLines}
         const collectForm = () => {
             const oldArea = `${state.city}|${state.areaLabel}`;
             state.autoTrigger = !!modal.querySelector('#mfp-auto').checked;
+            state.preferChain = !!modal.querySelector('#mfp-chain').checked;
             state.city = modal.querySelector('#mfp-city').value.trim();
             state.areaLabel = modal.querySelector('#mfp-area').value.trim();
             if (`${state.city}|${state.areaLabel}` !== oldArea) {
@@ -705,43 +681,45 @@ ${storeLines}
             state.budgetMax = Math.max(state.budgetMin, Number(modal.querySelector('#mfp-bmax').value) || 38);
             state.takeoutRadiusKm = Math.max(0.5, Number(modal.querySelector('#mfp-r-takeout').value) || 5);
             state.dineoutRadiusKm = Math.max(0.5, Number(modal.querySelector('#mfp-r-dineout').value) || 2);
-            state.preferChain = !!modal.querySelector('#mfp-chain').checked;
-            state.minRating = Math.max(0, Math.min(5, Number(modal.querySelector('#mfp-rating').value) || 0));
             state.tasteNotes = modal.querySelector('#mfp-taste').value.trim();
-            state.whitelist = modal.querySelector('#mfp-wl').value.trim();
-            state.blacklist = modal.querySelector('#mfp-bl').value.trim();
             state.amapKey = modal.querySelector('#mfp-amap-key').value.trim();
             state.amapProxyBase = modal.querySelector('#mfp-amap-proxy').value.trim();
+            state.minRating = Math.max(0, Math.min(5, Number(modal.querySelector('#mfp-rating').value) || 0));
+            state.whitelist = modal.querySelector('#mfp-wl').value.trim();
+            state.blacklist = modal.querySelector('#mfp-bl').value.trim();
             saveState();
         };
 
         modal.querySelector('#mfp-close').addEventListener('click', () => modal.classList.remove('open'));
+        modal.querySelector('#mfp-fold-btn').addEventListener('click', () => {
+            const body = modal.querySelector('#mfp-fold-body');
+            const arrow = modal.querySelector('#mfp-fold-arrow');
+            const open = body.classList.toggle('open');
+            arrow.textContent = open ? '收起 ▾' : '展开 ›';
+        });
+
         modal.querySelector('#mfp-save').addEventListener('click', () => {
             collectForm();
             cachedStores = { key: '', ts: 0, list: [] };
-            showBanner('设置已保存！日常聊天提到“点外卖”或“出去吃”会自动生效');
+            showBanner('已保存，日常聊天提到点外卖或出去吃会自动生效');
             notify('选外卖设置已保存');
         });
 
         modal.querySelector('#mfp-gps-btn').addEventListener('click', () => {
             if (!navigator.geolocation) {
-                showBanner('当前环境不支持自动定位，请在上方手动填城市与商圈');
+                showBanner('当前环境不支持自动定位，填城市和商圈即可');
                 return;
             }
-            showBanner('正在本地获取模糊定位（绝不发送给 AI）…');
+            showBanner('正在本地获取模糊定位…');
             navigator.geolocation.getCurrentPosition(
                 (pos) => {
-                    // 仅保留 3 位小数（约百米级模糊精度），进一步保护隐私
                     state.localLat = Math.round(pos.coords.latitude * 1000) / 1000;
                     state.localLng = Math.round(pos.coords.longitude * 1000) / 1000;
                     saveState();
-                    const st = modal.querySelector('#mfp-loc-status');
-                    if (st) st.textContent = '已本地缓存模糊坐标（绝不发给 AI）';
-                    showBanner('模糊定位已保存在本地，仅用于高德查周边店');
+                    modal.querySelector('#mfp-gps-btn').textContent = '已缓存模糊定位 · 更新';
+                    showBanner('模糊定位已保存在本地，绝不发给 AI');
                 },
-                () => {
-                    showBanner('未获取到系统定位权限，直接在上方填写城市+商圈一样好用');
-                },
+                () => showBanner('未获取定位权限，填城市与商圈同样可用'),
                 { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
             );
         });
@@ -750,51 +728,32 @@ ${storeLines}
             state.localLat = null;
             state.localLng = null;
             saveState();
-            const st = modal.querySelector('#mfp-loc-status');
-            if (st) st.textContent = '已清除本地坐标';
-            showBanner('已清除本地缓存坐标');
+            modal.querySelector('#mfp-gps-btn').textContent = '获取模糊定位';
+            showBanner('已清除本地坐标');
         });
 
         const runTest = async (mode) => {
             collectForm();
             const box = modal.querySelector('#mfp-preview');
-            box.innerHTML = '<div class="mfp-hint">正在拉取周边干净门店…</div>';
-            const list = await fetchNearbyStores(mode, true);
-            if (!list.length) {
-                box.innerHTML = '<div class="mfp-hint">未查到门店，请检查城市/商圈或高德 Key</div>';
+            box.innerHTML = '<div class="mfp-idesc" style="padding:4px 0;">正在拉取周边门店…</div>';
+            const { live, list } = await fetchNearbyStores(mode, true);
+            if (!live || !list.length) {
+                box.innerHTML = '<div class="mfp-idesc" style="padding:4px 0;">未连上高德数据（请确认已填 Web服务 Key 与城市商圈；未连接时聊天会由 AI 自然生成）</div>';
                 return;
             }
             box.innerHTML = list.slice(0, 8).map(s => `
-                <div class="mfp-prev-item">
-                    <strong>${esc(s.name)}</strong>
-                    ${s.chain ? '<span class="mfp-tag chain">连锁</span>' : ''}
-                    ${s.rating ? `<span class="mfp-tag rate">★${esc(s.rating)}</span>` : ''}
-                    ${s.cost ? `<span>人均¥${esc(s.cost)}</span>` : ''}
-                    <div class="mfp-prev-addr">${esc(s.address)}</div>
+                <div class="mfp-prev-row">
+                    <div>
+                        <div class="mfp-prev-name">${esc(s.name)}</div>
+                        <div class="mfp-prev-sub">${s.chain ? '连锁 · ' : ''}${esc(s.address)}</div>
+                    </div>
+                    <div class="mfp-prev-meta">${s.rating ? s.rating : ''}${s.cost ? ` · ¥${s.cost}` : ''}</div>
                 </div>
             `).join('');
         };
 
         modal.querySelector('#mfp-test-takeout').addEventListener('click', () => runTest('takeout'));
         modal.querySelector('#mfp-test-dineout').addEventListener('click', () => runTest('dineout'));
-
-        const triggerInChat = (mode, promptText) => {
-            collectForm();
-            oneShotMode = mode;
-            modal.classList.remove('open');
-            const input = document.getElementById('message-input');
-            const sendBtn = document.getElementById('send-message-btn');
-            if (input) {
-                input.value = promptText;
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                if (sendBtn) sendBtn.click();
-            } else {
-                notify('请回到私聊界面再触发哦');
-            }
-        };
-
-        modal.querySelector('#mfp-now-takeout').addEventListener('click', () => triggerInChat('takeout', '帮我点个外卖吧，不知道吃啥'));
-        modal.querySelector('#mfp-now-dineout').addEventListener('click', () => triggerInChat('dineout', '想出去吃点好的，帮我挑家店吧'));
 
         modal.classList.add('open');
     }
@@ -804,105 +763,117 @@ ${storeLines}
         const style = document.createElement('style');
         style.id = STYLE_ID;
         style.textContent = `
-            .mfp-bubble-wrap { display:flex; flex-direction:column; gap:8px; max-width:290px; }
+            .mfp-bubble-wrap { display:flex; flex-direction:column; gap:8px; max-width:274px; }
             .mfp-lead-text { font-size:14px; line-height:1.5; color:inherit; white-space:pre-wrap; }
-            .mfp-order-card {
-                background:#fff; color:#1f2937; border-radius:16px; padding:12px 13px;
-                border:1px solid rgba(15,23,42,0.08); box-shadow:0 6px 18px rgba(15,23,42,0.08);
+
+            /* ins 极简探店推荐名片（与帮点小票明确区分） */
+            .mfp-ins-place {
+                background:#fff; color:#272220; border:1px solid rgba(39,34,32,0.08);
+                border-radius:18px; padding:15px; box-shadow:0 8px 24px rgba(39,34,32,0.05);
                 font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
             }
-            .mfp-card-head { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px; }
-            .mfp-card-kicker { font-size:11px; font-weight:700; color:#ea580c; letter-spacing:0.2px; }
-            .mfp-order-card.is-dineout .mfp-card-kicker { color:#0284c7; }
-            .mfp-badges { display:flex; gap:4px; flex-wrap:wrap; }
-            .mfp-tag { font-size:10px; padding:2px 6px; border-radius:999px; font-weight:600; }
-            .mfp-tag.chain { background:#fff7ed; color:#c2410c; border:1px solid #fed7aa; }
-            .mfp-tag.clean { background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; }
-            .mfp-tag.rate { background:#fefce8; color:#a16207; border:1px solid #fde68a; }
-            .mfp-store-name { font-size:15px; font-weight:800; color:#111827; line-height:1.3; }
-            .mfp-store-addr { font-size:11px; color:#6b7280; margin-top:3px; line-height:1.35; }
-            .mfp-items { margin:9px 0; padding:8px 0; border-top:1px dashed #e5e7eb; border-bottom:1px dashed #e5e7eb; display:flex; flex-direction:column; gap:5px; }
-            .mfp-item-row { display:flex; align-items:center; gap:6px; font-size:13px; color:#374151; }
-            .mfp-item-dots { flex:1; border-bottom:1px dotted #d1d5db; height:1px; }
-            .mfp-item-qty { font-size:12px; color:#6b7280; font-weight:600; }
-            .mfp-reason { font-size:12px; color:#4b5563; background:#f9fafb; padding:6px 8px; border-radius:8px; margin-bottom:8px; line-height:1.4; }
-            .mfp-price-row { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:10px; }
-            .mfp-price-label { font-size:11px; color:#6b7280; }
-            .mfp-price-vals { display:flex; align-items:baseline; gap:6px; }
-            .mfp-orig-price { font-size:12px; color:#9ca3af; text-decoration:line-through; }
-            .mfp-final-price { font-size:18px; font-weight:800; color:#ea580c; }
-            .mfp-actions, .mfp-legacy-bar { display:flex; gap:6px; flex-wrap:wrap; }
-            .mfp-legacy-bar { margin-top:10px; padding-top:8px; border-top:1px dashed rgba(0,0,0,0.12); }
-            .mfp-act-btn {
-                flex:1; min-width:74px; border:none; border-radius:10px; padding:7px 8px;
-                font-size:12px; font-weight:700; cursor:pointer; text-align:center;
+            .mfp-place-top { display:flex; justify-content:space-between; align-items:center; margin-bottom:7px; }
+            .mfp-place-kicker { font-size:10px; letter-spacing:1.6px; color:#b5aba2; font-weight:600; }
+            .mfp-place-rate { font-size:11px; color:#272220; font-weight:700; }
+            .mfp-place-name { font-size:15.5px; font-weight:700; color:#272220; }
+            .mfp-place-meta { font-size:11px; color:#8b8178; margin-top:4px; line-height:1.4; }
+            .mfp-place-tags { display:flex; flex-wrap:wrap; gap:5px; margin:10px 0; }
+            .mfp-place-tag { font-size:10.5px; color:#5c534c; background:#f8f5f0; padding:3px 9px; border-radius:999px; }
+            .mfp-place-quote { font-size:12px; color:#8b8178; line-height:1.5; padding-left:9px; border-left:2px solid #dfd6cc; margin-bottom:12px; }
+            .mfp-place-foot { display:flex; gap:8px; padding-top:10px; border-top:1px solid rgba(39,34,32,0.08); }
+            .mfp-ins-btn {
+                flex:1; border:1px solid rgba(39,34,32,0.12); background:#fff; color:#272220;
+                border-radius:999px; padding:7px 8px; font-size:11.5px; font-weight:600; cursor:pointer;
             }
-            .mfp-act-btn.coupon { background:#fef2f2; color:#dc2626; }
-            .mfp-act-btn.taobao { background:#ff6a00; color:#fff; }
-            .mfp-act-btn.meituan { background:#ffd000; color:#222; }
-            .mfp-act-btn.amap { background:#0284c7; color:#fff; }
-            .mfp-act-btn.copy { background:#f3f4f6; color:#374151; }
-            .mfp-safety-note { margin-top:7px; font-size:10px; color:#9ca3af; text-align:center; }
+            .mfp-ins-btn.dark { background:#272220; color:#faf7f2; border-color:#272220; }
 
-            .mfp-coupon-backdrop, .mfp-modal-backdrop {
-                position:fixed; inset:0; z-index:9750; background:rgba(15,23,42,0.52);
-                display:flex; align-items:flex-end; justify-content:center; padding:12px;
+            /* 点击仿真小票弹出的 ins 风底部跳转抽屉 */
+            .mfp-sheet-overlay, .mfp-modal-backdrop {
+                position:fixed; inset:0; z-index:9750; background:rgba(30,25,22,0.4);
+                backdrop-filter:blur(5px); display:flex; align-items:flex-end; justify-content:center;
                 opacity:0; pointer-events:none; transition:opacity .18s ease;
             }
-            .mfp-coupon-backdrop { opacity:1; pointer-events:auto; align-items:center; }
-            .mfp-modal-backdrop.open { opacity:1; pointer-events:auto; }
-            .mfp-coupon-card {
-                width:100%; max-width:340px; background:#fff; border-radius:18px; padding:16px;
-                box-shadow:0 16px 40px rgba(0,0,0,0.22);
+            .mfp-sheet-overlay.open, .mfp-modal-backdrop.open { opacity:1; pointer-events:auto; }
+            .mfp-action-sheet {
+                width:100%; max-width:440px; background:#f8f5f0; color:#272220;
+                border-radius:26px 26px 0 0; padding:10px 18px 24px;
+                box-shadow:0 -12px 36px rgba(0,0,0,0.14);
+                font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
             }
-            .mfp-coupon-title { font-size:16px; font-weight:800; color:#111827; }
-            .mfp-coupon-sub { font-size:12px; color:#6b7280; margin:4px 0 12px; line-height:1.4; }
-            .mfp-coupon-actions { display:flex; flex-direction:column; gap:8px; }
-            .mfp-btn { border:none; border-radius:12px; padding:11px; font-size:13px; font-weight:700; cursor:pointer; }
-            .mfp-btn.taobao { background:#ff6a00; color:#fff; }
-            .mfp-btn.meituan { background:#ffd000; color:#222; }
-            .mfp-btn.ghost { background:#f3f4f6; color:#4b5563; }
+            .mfp-sheet-handle { width:36px; height:4px; border-radius:999px; background:#d6cec5; margin:0 auto 14px; }
+            .mfp-as-kicker { font-size:10px; letter-spacing:1.8px; color:#b5aba2; font-weight:600; }
+            .mfp-as-title { font-size:17px; font-weight:700; color:#272220; margin-top:3px; }
+            .mfp-as-sub { font-size:12px; color:#8b8178; margin-top:4px; line-height:1.45; }
+            .mfp-as-list { display:flex; flex-direction:column; gap:8px; margin-top:16px; }
+            .mfp-as-row2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+            .mfp-as-btn {
+                width:100%; border:1px solid rgba(39,34,32,0.1); background:#fff; color:#272220;
+                border-radius:999px; padding:11px 12px; font-size:12.5px; font-weight:600; cursor:pointer;
+            }
+            .mfp-as-btn.dark { background:#272220; color:#faf7f2; border-color:#272220; }
+            .mfp-as-btn.rose { color:#c46b7e; border-color:rgba(196,107,126,0.3); background:rgba(196,107,126,0.05); }
+            .mfp-as-btn.ghost { background:transparent; border:none; color:#8b8178; padding:8px; font-size:12px; }
 
-            .mfp-modal-sheet {
-                width:100%; max-width:480px; max-height:86vh; background:#fff; border-radius:20px;
-                display:flex; flex-direction:column; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,0.28);
+            /* ins 暖纸白设置抽屉 */
+            .mfp-ins-modal {
+                width:100%; max-width:440px; max-height:86vh; background:#f8f5f0; color:#272220;
+                border-radius:26px 26px 0 0; overflow:hidden; display:flex; flex-direction:column;
+                box-shadow:0 -12px 40px rgba(0,0,0,0.16);
+                font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
             }
-            .mfp-modal-head { display:flex; justify-content:space-between; align-items:flex-start; padding:15px 16px 12px; border-bottom:1px solid #f1f5f9; }
-            .mfp-modal-title { font-size:16px; font-weight:800; color:#111827; }
-            .mfp-modal-sub { font-size:11px; color:#64748b; margin-top:2px; }
-            .mfp-close-btn { border:none; background:#f1f5f9; color:#334155; width:30px; height:30px; border-radius:999px; cursor:pointer; font-size:14px; }
-            .mfp-modal-body { padding:12px 16px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; }
-            .mfp-inline-msg { background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0; border-radius:10px; padding:8px 10px; font-size:12px; }
-            .mfp-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:10px; background:#f8fafc; padding:10px 12px; border-radius:12px; }
-            .mfp-label-title { font-size:13px; font-weight:700; color:#1e293b; }
-            .mfp-label-desc { font-size:11px; color:#64748b; margin-top:2px; }
-            .mfp-section { background:#f8fafc; border-radius:14px; padding:11px 12px; }
-            .mfp-sec-title { font-size:12px; font-weight:700; color:#334155; margin-bottom:8px; }
-            .mfp-row-2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; align-items:center; }
-            .mfp-field { display:flex; flex-direction:column; gap:4px; font-size:11px; color:#64748b; }
-            .mfp-input { width:100%; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:10px; padding:8px 10px; font-size:13px; background:#fff; color:#0f172a; }
-            .mfp-check-inline { display:flex; align-items:center; gap:6px; font-size:13px; color:#1e293b; font-weight:600; }
-            .mfp-small-btn { border:none; border-radius:10px; padding:8px 10px; font-size:12px; font-weight:700; background:#e0f2fe; color:#0369a1; cursor:pointer; }
-            .mfp-small-btn.ghost { background:#e2e8f0; color:#475569; }
-            .mfp-hint { font-size:11px; color:#64748b; margin-top:6px; }
-            .mfp-preview { margin-top:8px; display:flex; flex-direction:column; gap:6px; max-height:180px; overflow-y:auto; }
-            .mfp-prev-item { background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:7px 9px; font-size:12px; color:#1e293b; }
-            .mfp-prev-addr { font-size:11px; color:#64748b; margin-top:2px; }
-            .mfp-modal-foot { padding:10px 16px 14px; border-top:1px solid #f1f5f9; }
-            .mfp-save-btn { width:100%; border:none; border-radius:12px; padding:11px; font-size:14px; font-weight:800; background:#111827; color:#fff; cursor:pointer; }
+            .mfp-ins-mhead { display:flex; justify-content:space-between; align-items:flex-start; padding:18px 18px 12px; }
+            .mfp-eyebrow { font-size:9.5px; letter-spacing:2px; color:#b5aba2; font-weight:600; }
+            .mfp-mh2 { font-size:18px; font-weight:700; color:#272220; margin-top:2px; }
+            .mfp-msub { font-size:11.5px; color:#8b8178; margin-top:4px; line-height:1.4; }
+            .mfp-mclose { border:none; background:rgba(39,34,32,0.06); color:#5c534c; width:30px; height:30px; border-radius:999px; cursor:pointer; font-size:13px; }
+            .mfp-ins-mbody { padding:4px 16px 14px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; }
+            .mfp-inline-msg { background:#fff; color:#272220; border:1px solid rgba(196,107,126,0.3); border-radius:12px; padding:9px 12px; font-size:12px; }
+            .mfp-ins-group { background:#fff; border-radius:18px; border:1px solid rgba(39,34,32,0.08); overflow:hidden; }
+            .mfp-ins-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 15px; border-bottom:1px solid rgba(39,34,32,0.07); }
+            .mfp-ins-row:last-child { border-bottom:none; }
+            .mfp-ins-col { display:flex; flex-direction:column; gap:2px; flex:1; }
+            .mfp-ilabel { font-size:13px; font-weight:600; color:#272220; }
+            .mfp-idesc { font-size:11px; color:#8b8178; line-height:1.35; }
+            .mfp-switch { position:relative; width:42px; height:24px; flex-shrink:0; }
+            .mfp-switch input { opacity:0; width:0; height:0; }
+            .mfp-slider { position:absolute; inset:0; background:#dfd8cf; border-radius:999px; cursor:pointer; transition:background .2s; }
+            .mfp-slider::before { content:""; position:absolute; width:18px; height:18px; left:3px; top:3px; background:#fff; border-radius:50%; transition:transform .2s; box-shadow:0 1px 3px rgba(0,0,0,0.16); }
+            .mfp-switch input:checked + .mfp-slider { background:#272220; }
+            .mfp-switch input:checked + .mfp-slider::before { transform:translateX(18px); }
+            .mfp-iinput { border:none; background:transparent; text-align:right; font-size:13px; color:#272220; font-weight:500; width:155px; outline:none; }
+            .mfp-iinput::placeholder { color:#b5aba2; font-weight:400; }
+            .mfp-full-input { width:100%; border:none; background:transparent; font-size:12.5px; color:#272220; outline:none; }
+            .mfp-full-input::placeholder { color:#b5aba2; }
+            .mfp-pair { display:flex; align-items:center; gap:6px; }
+            .mfp-num-pill { width:52px; text-align:center; border:1px solid rgba(39,34,32,0.1); background:#f8f5f0; border-radius:8px; padding:4px 6px; font-size:12.5px; font-weight:600; color:#272220; outline:none; }
+            .mfp-sep { font-size:11px; color:#b5aba2; }
+            .mfp-chip-bar { display:flex; gap:8px; padding:10px 15px 13px; }
+            .mfp-chip-btn { flex:1; border:1px solid rgba(39,34,32,0.09); background:#f8f5f0; color:#272220; border-radius:999px; padding:8px 10px; font-size:11.5px; font-weight:600; cursor:pointer; }
+            .mfp-chip-btn.subtle { background:transparent; color:#8b8178; }
+            .mfp-fold-head { width:100%; border:none; background:transparent; padding:13px 15px; display:flex; justify-content:space-between; align-items:center; cursor:pointer; font-size:12.5px; font-weight:600; color:#8b8178; }
+            .mfp-fold-body { display:none; border-top:1px solid rgba(39,34,32,0.07); }
+            .mfp-fold-body.open { display:block; }
+            .mfp-preview-list { padding:0 15px 13px; display:flex; flex-direction:column; gap:7px; }
+            .mfp-prev-row { background:#f8f5f0; border-radius:11px; padding:9px 11px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+            .mfp-prev-name { font-size:12px; font-weight:600; color:#272220; }
+            .mfp-prev-sub { font-size:10.5px; color:#8b8178; margin-top:2px; }
+            .mfp-prev-meta { font-size:11px; color:#8b8178; font-weight:600; white-space:nowrap; }
+            .mfp-ins-mfoot { padding:10px 16px 18px; }
+            .mfp-save-btn { width:100%; border:none; border-radius:999px; padding:12px; background:#272220; color:#faf7f2; font-size:13.5px; font-weight:600; letter-spacing:0.4px; cursor:pointer; }
         `;
         document.head.appendChild(style);
     }
 
     function getSummaryMeta() {
         const area = [state.city, state.areaLabel].filter(Boolean).join(' · ') || '点击配置区域与预算';
-        return `${area} · 券后 ¥${state.budgetMin}~${state.budgetMax}`;
+        return `${area} · 券后 ¥${state.budgetMin}–${state.budgetMax}`;
     }
 
     window.MouxiFoodPicker = {
         prepareChatContext,
         renderOrderBubble,
         enhanceLegacyReceipt,
+        openOrderJumpSheet,
         openSettingsModal,
         getSummaryMeta,
         exportBackupState,

@@ -1417,8 +1417,12 @@
         const text = String(raw || '');
         const plays = [];
         const alarms = [];
+        const modes = [];
+        const ctrls = [];
         const playRe = /[\[【]\s*MUSIC_PLAY\s*[:：]\s*([^\]】\r\n]*)[\]】]/gi;
         const alarmRe = /[\[【]\s*MUSIC_ALARM\s*[:：]\s*([^\]】\r\n]*)[\]】]/gi;
+        const modeRe = /[\[【]\s*MUSIC_MODE\s*[:：]\s*(order|single|shuffle|顺序|单曲|随机)[\]】]/gi;
+        const ctrlRe = /[\[【]\s*MUSIC_CTRL\s*[:：]\s*(next|prev|play|pause|下一首|上一首|播放|暂停)[\]】]/gi;
         let m;
         while ((m = playRe.exec(text)) !== null) {
             const q = m[1].trim();
@@ -1447,8 +1451,18 @@
                 });
             }
         }
-        const cleaned = text.replace(playRe, '').replace(alarmRe, '').replace(/\n{3,}/g, '\n\n').trim();
-        return { cleaned, plays, alarms };
+        while ((m = modeRe.exec(text)) !== null) {
+            const rawMode = m[1].toLowerCase();
+            const mapped = rawMode === '单曲' ? 'single' : (rawMode === '随机' ? 'shuffle' : (rawMode === '顺序' ? 'order' : rawMode));
+            if (['order', 'single', 'shuffle'].includes(mapped)) modes.push(mapped);
+        }
+        while ((m = ctrlRe.exec(text)) !== null) {
+            const rawCtrl = m[1].toLowerCase();
+            const mapped = rawCtrl === '下一首' ? 'next' : (rawCtrl === '上一首' ? 'prev' : (rawCtrl === '播放' ? 'play' : (rawCtrl === '暂停' ? 'pause' : rawCtrl)));
+            if (['next', 'prev', 'play', 'pause'].includes(mapped)) ctrls.push(mapped);
+        }
+        const cleaned = text.replace(playRe, '').replace(alarmRe, '').replace(modeRe, '').replace(ctrlRe, '').replace(/\n{3,}/g, '\n\n').trim();
+        return { cleaned, plays, alarms, modes, ctrls };
     }
 
     async function resolveTrackByQuery(query,charId,strict=false) {
@@ -1552,7 +1566,8 @@
             '- 严格格式：[MUSIC_PLAY:真实歌名|歌手]（歌手未知时写 [MUSIC_PLAY:真实歌名]），不要加《》书名号，每次最多一条。',
             '- 正确示例：[MUSIC_PLAY:晴天|周杰伦] 或 [MUSIC_PLAY:夜曲]',
             '- 正文里不要念出指令字样，也不要在播放前假称音乐已经响了。',
-            '- 仅当用户明确要求设音乐闹钟时，另起一行附 [MUSIC_ALARM:真实歌名|HH:MM|备注|起始秒-结束秒]（示例：[MUSIC_ALARM:晴天|07:30|起床|65-95]）。'
+            '- 仅当用户明确要求设音乐闹钟时，另起一行附 [MUSIC_ALARM:真实歌名|HH:MM|备注|起始秒-结束秒]（示例：[MUSIC_ALARM:晴天|07:30|起床|65-95]）。',
+            '- 需要切换播放顺序/模式时可附 [MUSIC_MODE:order|single|shuffle]（order=顺序循环，single=单曲循环，shuffle=随机播放）；需要切到歌单下一首/上一首或暂停/继续播放时可附 [MUSIC_CTRL:next|prev|pause|play]。'
         ].join('\n');
         lastPromptInjected.set(charId, Date.now());
         return `<music_context>\n${statusLine}${histLine}${alarmLine}${ruleLine}\n</music_context>`;
@@ -1673,14 +1688,14 @@
             const [chat,target,type,isBackground]=rest;
             const charId=String(target || chat?.id || '');
             const seen=visibleReply(rawContent);
-            const tags=seen.match(/[\[【]\s*MUSIC_(?:PLAY|ALARM|LOC)\s*[:：][^\]】\n]*[\]】]/gi)||[];
-            const {plays,alarms}=extractMusicDirectives(seen);
+            const tags=seen.match(/[\[【]\s*MUSIC_(?:PLAY|ALARM|LOC|MODE|CTRL)\s*[:：][^\]】\n]*[\]】]/gi)||[];
+            const {plays,alarms,modes,ctrls}=extractMusicDirectives(seen);
             const fallback=(!plays.length&&!alarms.length && state.keywordTriggerEnabled) ? recoverSong(seen) : '';
             const locationRequested=pendingAreas.has(charId);
             const missed=!plays.length && !alarms.length && !fallback && /(?:快听听响了没|我给你放一首|正在为你播放|已经放上了)/.test(seen);
             const promptInjected = !!(lastPromptInjected.get(charId) && (Date.now() - lastPromptInjected.get(charId) < 180000));
             if (promptInjected) lastPromptInjected.delete(charId);
-            if (!tags.length && !fallback && !missed && !locationRequested && !/MUSIC_(?:PLAY|ALARM|LOC)/i.test(rawContent)) {
+            if (!tags.length && !fallback && !missed && !locationRequested && !/MUSIC_(?:PLAY|ALARM|LOC|MODE|CTRL)/i.test(rawContent)) {
                 if (promptInjected && debugOn() && type==='private' && String(chat?.id)===charId) {
                     const prevLen = chat?.history?.length || 0;
                     const t = { charId, lines: ['已注入 <music_context>，本轮模型未输出点歌指令'] };
@@ -1696,12 +1711,27 @@
             for(const tag of tags)traceStep(trace,tag.slice(0,155));
             if(locationRequested && !tags.some(t=>/MUSIC_LOC/i.test(t)))traceStep(trace,'本轮未返回位置变量');
             const body=consumeLocations(rawContent,chat,charId,type);
-            const cleaned=body.replace(/[\[【]\s*MUSIC_(?:PLAY|ALARM|LOC)\s*[:：][^\]】\n]*(?:[\]】]|$)/gim,'').trim();
+            const cleaned=body.replace(/[\[【]\s*MUSIC_(?:PLAY|ALARM|LOC|MODE|CTRL)\s*[:：][^\]】\n]*(?:[\]】]|$)/gim,'').trim();
             if (state.masterEnabled && cfg.enabled && type==='private' && String(chat?.id)===charId) {
                 if (fallback) traceStep(trace,'未收到点歌指令，根据明确播放语句补识别：'+fallback);
                 if (missed && !isBackground && chatCharacter()===charId) {
                     traceStep(trace,'缺少可识别的歌名，未执行播放');
                     showToast('没有识别到歌名，请让角色说出具体歌名');
+                }
+                if (modes && modes.length) {
+                    const targetMode = modes[modes.length - 1];
+                    state.playMode = targetMode;
+                    const loopBtn = document.getElementById('mm-loop-btn');
+                    if (loopBtn) { loopBtn.innerHTML = MODE_ICONS[targetMode] || MODE_ICONS.order; loopBtn.style.opacity = targetMode === 'order' ? '0.68' : '1'; }
+                    void saveState();
+                    if (!isBackground && chatCharacter() === charId) showToast(`已切换为${MODE_LABELS[targetMode] || targetMode}`);
+                }
+                if (ctrls && ctrls.length && !plays.length) {
+                    const act = ctrls[ctrls.length - 1];
+                    if (act === 'next') stepPlaylistTrack(1);
+                    else if (act === 'prev') stepPlaylistTrack(-1);
+                    else if (act === 'pause' && audioEl && !audioEl.paused) audioEl.pause();
+                    else if (act === 'play' && audioEl && audioEl.paused) audioEl.play().catch(() => {});
                 }
                 const query=plays[0]||fallback;
                 if(query && !isBackground && !document.hidden && chatCharacter()===charId) {
@@ -1808,7 +1838,7 @@
             .mm-tr-btn { width:44px; height:44px; border-radius:50%; border:none; background:transparent; color:rgba(255,255,255,0.86); display:flex; align-items:center; justify-content:center; cursor:pointer; }
             .mm-tr-btn.play { width:56px; height:56px; color:#fff; }
             /* 极简悬浮小胶囊 & 侧边隐藏耳标 */
-            #mm-mini-bar { position:fixed; right:10px; bottom:126px; z-index:9985; width:min(246px,calc(100vw - 24px)); box-sizing:border-box; height:40px; touch-action:none; user-select:none; background:rgba(18,19,22,0.88); backdrop-filter:blur(16px); border:1px solid rgba(255,255,255,0.14); border-radius:999px; padding:4px 6px 4px 5px; display:none; align-items:center; gap:7px; box-shadow:0 8px 24px rgba(0,0,0,0.3); color:#fff; transition:all 0.24s ease; }
+            #mm-mini-bar { position:fixed; right:10px; bottom:126px; z-index:9985; width:min(296px,calc(100vw - 20px)); box-sizing:border-box; height:40px; touch-action:none; user-select:none; background:rgba(18,19,22,0.88); backdrop-filter:blur(16px); border:1px solid rgba(255,255,255,0.14); border-radius:999px; padding:4px 6px 4px 5px; display:none; align-items:center; gap:7px; box-shadow:0 8px 24px rgba(0,0,0,0.3); color:#fff; transition:all 0.24s ease; }
             #mm-mini-bar.show { display:flex; }
             #mm-mini-bar.dragging { transition:none !important; }
             #mm-mini-bar.docked { right:0; bottom:132px; width:24px; height:46px; max-width:24px; padding:0; gap:0; justify-content:center; border-radius:12px 0 0 12px; border-right:none; background:rgba(18,19,22,0.72); }
@@ -1855,12 +1885,16 @@
                 <div class="mm-mini-peek" id="mm-mini-peek"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"/></svg></div>
                 <div class="mm-mini-disc" id="mm-mini-disc"><div class="mm-mini-disc-in" id="mm-mini-art"></div></div>
                 <div class="mm-mini-meta" id="mm-mini-meta"><div class="mm-mini-title" id="mm-mini-title"></div></div>
-                <button type="button" class="mm-mini-btn mm-mini-play" id="mm-mini-play">${ICON_PLAY_SM}</button>
+                <button type="button" class="mm-mini-btn" id="mm-mini-prev" title="上一首"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
+                    <button type="button" class="mm-mini-btn mm-mini-play" id="mm-mini-play">${ICON_PLAY_SM}</button>
+                    <button type="button" class="mm-mini-btn" id="mm-mini-next" title="下一首"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
                 <button type="button" class="mm-mini-btn" id="mm-mini-dock" title="收到侧边"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg></button>
                 <button type="button" class="mm-mini-btn" id="mm-mini-hide" title="完全隐藏"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
             `;
             document.body.appendChild(mini);
+            mini.querySelector('#mm-mini-prev').addEventListener('click', (e) => { e.stopPropagation(); stepPlaylistTrack(-1); });
             mini.querySelector('#mm-mini-play').addEventListener('click', (e) => { e.stopPropagation(); togglePlayPause(); });
+            mini.querySelector('#mm-mini-next').addEventListener('click', (e) => { e.stopPropagation(); stepPlaylistTrack(1); });
             mini.querySelector('#mm-mini-dock').addEventListener('click', (e) => {
                 e.stopPropagation(); state.miniDocked = true;
                 mini.style.left = ''; mini.style.right = '0px';

@@ -1153,6 +1153,13 @@ const contentMatch = content.match(/^\[.*?(?:消息|回复)[：:]([\s\S]+)\]$/);
             bubbleRow.appendChild(bubbleElement);
         }
     }
+    if (isDebugMode && message.role === 'assistant' && message.cycleSyncDebug) {
+        const cycleDebugDiv = document.createElement('div');
+        cycleDebugDiv.className = 'cycle-sync-debug';
+        cycleDebugDiv.style.cssText = 'font-size:11px;line-height:1.4;color:#b85a6f;margin-top:3px;padding:2px 6px;border-radius:6px;background:rgba(196,107,126,0.1);max-width:85%;word-break:break-word;';
+        cycleDebugDiv.textContent = '[生理期同步] ' + message.cycleSyncDebug;
+        wrapper.appendChild(cycleDebugDiv);
+    }
     wrapper.prepend(bubbleRow);
     return wrapper;
 }

@@ -1132,6 +1132,7 @@
         }
         const resp = await fetch(endpoint, {
             method: 'POST', credentials: 'omit', redirect: 'error',
+            signal: window.AbortSignal?.timeout?.(90000),
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.key },
             body: JSON.stringify({ model: cfg.model, messages, temperature: 0.2 })
         });
@@ -1718,7 +1719,7 @@
                     traceStep(trace,'缺少可识别的歌名，未执行播放');
                     showToast('没有识别到歌名，请让角色说出具体歌名');
                 }
-                if (modes && modes.length) {
+                if (!isBackground && !document.hidden && chatCharacter() === charId && modes && modes.length) {
                     const targetMode = modes[modes.length - 1];
                     state.playMode = targetMode;
                     const loopBtn = document.getElementById('mm-loop-btn');
@@ -1726,7 +1727,7 @@
                     void saveState();
                     if (!isBackground && chatCharacter() === charId) showToast(`已切换为${MODE_LABELS[targetMode] || targetMode}`);
                 }
-                if (ctrls && ctrls.length && !plays.length) {
+                if (!isBackground && !document.hidden && chatCharacter() === charId && ctrls && ctrls.length && !plays.length) {
                     const act = ctrls[ctrls.length - 1];
                     if (act === 'next') stepPlaylistTrack(1);
                     else if (act === 'prev') stepPlaylistTrack(-1);
@@ -2257,13 +2258,21 @@
                 const theme = b.querySelector('#mm-cpl-theme')?.value || '';
                 const count = Number(b.querySelector('#mm-cpl-count')?.value || 20);
                 if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
-                const created = await generateCharPlaylistWithAi(charId, {
-                    theme,
-                    count,
-                    onProgress: (txt) => { if (st) st.textContent = txt; }
-                });
-                if (created && document.getElementById('mm-sheet-mask')?.classList.contains('open')) openPlaylistSheet('char', created.id);
-                else if (btn) { btn.disabled = false; btn.textContent = '+ 拉取新歌单'; }
+                try {
+                    const created = await generateCharPlaylistWithAi(charId, {
+                        theme, count, onProgress: txt => { if (st) st.textContent = txt; }
+                    });
+                    if (created && String(getActiveCharId()) === String(charId) &&
+                        document.getElementById('mm-sheet-mask')?.classList.contains('show') &&
+                        b.querySelector('#mm-cpl-pull')) {
+                        openPlaylistSheet('char', created.id);
+                    } else if (!created && st) st.textContent = '未生成新歌单，请检查接口后重试';
+                } catch (err) {
+                    if (st) st.textContent = '歌单请求失败，请重试';
+                } finally {
+                    const current = b.querySelector('#mm-cpl-pull');
+                    if (current) { current.disabled = false; current.textContent = '+ 拉取新歌单'; }
+                }
             });
             b.addEventListener('click', (e) => {
                 const tb = e.target.closest('[data-pl-tab]');

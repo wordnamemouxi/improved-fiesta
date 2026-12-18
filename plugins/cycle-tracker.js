@@ -1,6 +1,6 @@
 /**
  * Cycle Tracker & Dual Mood Calendar Plugin (独立插件：生理期与双人心情日历)
- * - 同时支持用户与 AI 角色双人记录、自定义周期与经期天数范围、小米健康(Health Connect)直读预留
+ * - 同时支持用户与 AI 角色双人记录、自定义周期与经期天数范围
  * - 独立副 API 生成 TA 的当日心情/关怀便签（不占主聊天额度）
  * - 主聊天系统提示词轻量动态注入 + 隐藏标记无感识别（聊天中隐藏同步标签）
  */
@@ -550,7 +550,7 @@
             }
         }
 
-        const tagRule = '[日历规则] 预测与实际互斥。仅当对话明确给出预计日期时用 [CYCLE_PREDICT:char:YYYY-MM-DD] 或 [CYCLE_PREDICT:user:YYYY-MM-DD]。快来了、可能、推迟、日历窗口、腹痛均不等于开始，禁止据此发送实际事件或经量。只有明确今天实际来潮才发 [CYCLE_EVENT:char:start]，明确结束才发 [CYCLE_EVENT:char:end]，实际经量用 [CYCLE_FLOW:char:少量|中等|较多]。用户本人明确告知时将 char 换成 user，不代替用户确认。明显的心情变化可发 [CYCLE_MOOD:char:心情词]。标记只放在末尾，正文不要复述后台规则或备注。';
+        const tagRule = '[日历规则] 预测与实际互斥。仅当对话明确给出预计日期时用 [CYCLE_PREDICT:char:YYYY-MM-DD]。快来了、可能、推迟、日历窗口、腹痛均不等于开始，禁止据此发送实际事件或经量。只有明确今天实际来潮才发 [CYCLE_EVENT:char:start]，明确结束才发 [CYCLE_EVENT:char:end]，实际经量用 [CYCLE_FLOW:char:少量|中等|较多]。用户经期与经量仅由用户手动记录，禁止为用户发送日期、事件或经量标记。明显的心情变化可发 [CYCLE_MOOD:char:心情词]。标记只放在末尾，正文不要复述后台规则或备注。';
         lines.push(tagRule);
         return lines.join('\n');
     }
@@ -562,7 +562,8 @@
         const debugNotes = [];
         const today = formatDate(new Date());
 
-        let cleanText = rawText.replace(/\[CYCLE_PREDICT:(user|char):([^\]]*)\]/gi, (_, raw, value) => {
+        let cleanText = rawText.replace(/\[CYCLE_(?:PREDICT|EVENT|FLOW):user:[^\]]*\]/gi, '');
+        cleanText = cleanText.replace(/\[CYCLE_PREDICT:(user|char):([^\]]*)\]/gi, (_, raw, value) => {
             const who = raw.toLowerCase(), date = value.trim();
             if (!(who === 'user' ? cfg.syncUser : cfg.syncChar)) return '';
             const prof = getProfile(who, charId);
@@ -767,69 +768,6 @@
         return {ok: true, count: cleanPeriods.length, source: 'subApi'};
     }
 
-    let syncJob;
-    function syncFromXiaomiHealth() {
-        if (!syncJob) syncJob = importHealth().finally(() => { syncJob = null; });
-        return syncJob;
-    }
-
-    async function importHealth() {
-        const bridge = (window.MouxiHealthBridge && typeof window.MouxiHealthBridge.readXiaomiMenstruation === 'function')
-            ? window.MouxiHealthBridge
-            : window.MouxiAndroid;
-        if (!bridge || typeof bridge.readXiaomiMenstruation !== 'function') {
-            notifyInModal('当前版本未检测到安卓 Health Connect 桥接，请安装新版 APK 或手动点日期记录');
-            return { ok: false, count: 0 };
-        }
-        notifyInModal('正在读取小米健康（Health Connect）经期数据...');
-        try {
-            const raw = await bridge.readXiaomiMenstruation();
-            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-            if (parsed && !Array.isArray(parsed) && parsed.error) {
-                notifyInModal(parsed.error);
-                return { ok: false, error: parsed.error };
-            }
-            const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.records) ? parsed.records : []);
-            const flowMap = (!Array.isArray(parsed) && parsed?.flows && typeof parsed.flows === 'object') ? parsed.flows : {};
-            const flowKeys = Object.keys(flowMap);
-            if (!list.length && !flowKeys.length) {
-                notifyInModal(parsed.warning || '暂未从 Health Connect 读到经期记录（请确认小米运动健康已开启同步到 Health Connect）');
-                return { ok: true, count: 0 };
-            }
-            let added = 0;
-            const today = formatDate(new Date());
-            function addFlow(date, value) {
-                const flow = normalizeFlowLabel(value);
-                if (flow && parseDate(date) && date <= today && !state.user.flows[date]) {
-                    state.user.flows[date] = flow;
-                    added++;
-                }
-            }
-            for (const item of list) {
-                if (!parseDate(item?.start) || item.start > today) continue;
-                const end = item.end || null;
-                if (end && (!parseDate(end) || end < item.start || end > today)) continue;
-                const overlaps = state.user.periods.some(p => p.start <= (end || today) && item.start <= (p.end || today));
-                if (!overlaps) {
-                    if (state.user.forecast && Math.abs(diffDays(state.user.forecast,item.start)) <= state.user.periodMax)
-                        state.user.forecast = null;
-                    state.user.periods.push({ start: item.start, end });
-                    added++;
-                }
-                addFlow(item.date || item.start, item.flow);
-                for (const [date,value] of Object.entries(item.flows || {})) addFlow(date,value);
-            }
-            for (const day of flowKeys) addFlow(day, flowMap[day]);
-            state.user.periods.sort((a, b) => a.start.localeCompare(b.start));
-            if (added) await saveState();
-            notifyInModal(parsed.warning || (added ? `已从小米健康同步 ${added} 条经期记录` : '没有新记录，已保留原有日期和经量'));
-            return { ok: true, count: added };
-        } catch (e) {
-            notifyInModal('读取小米健康失败：' + (e.message || '请检查 Health Connect 权限'));
-            return { ok: false, error: e.message };
-        }
-    }
-
     function getSummaryBadge(charId) {
         const cfg = getCharConfig(charId);
         const today = formatDate(new Date());
@@ -838,11 +776,11 @@
         if (st.isActive) parts.push(`经期第 ${st.day} 天 · 预计 ${st.remainMin}–${st.remainMax} 天后结束`);
         else if (st.daysUntilNext !== null && st.daysUntilNext > 0) parts.push(`距下次预计 ${st.daysUntilNext} 天`);
         else parts.push('点击记录生理期与双人心情');
-        if (cfg.syncUser || cfg.syncChar) parts.push('已同步聊天');
+        if (cfg.syncUser || cfg.syncChar) parts.push('已关联聊天');
         return parts.join(' · ');
     }
 
-    // === UI: 小米健康风格月历 + 双人心情弹窗 ===
+    // === UI: 月历 + 双人心情弹窗 ===
     function ensureStyles() {
         if (document.getElementById(STYLE_ID)) return;
         const style = document.createElement('style');
@@ -932,7 +870,7 @@
         if (st.isActive) {
             headline = `经期第 ${st.day} 天`;
             subline = st.isOverdue
-                ? `${formatShortMd(st.start)}开始 · 略超平时 ${st.maxLen} 天（可手动点结束）`
+                ? `${formatShortMd(st.start)}开始 · 略超平时 ${st.maxLen} 天`
                 : `${formatShortMd(st.start)}开始 · 预计 ${formatShortMd(st.expectedEndMin)}–${formatShortMd(st.expectedEndMax)} 结束`;
         } else if (st.daysUntilNext !== null) {
             headline = st.phase === 'predicted_period'
@@ -965,7 +903,7 @@
         for (let d = 1; d <= daysInMonth; d++) {
             const ds = `${uiState.year}-${pad2(uiState.month + 1)}-${pad2(d)}`;
             const cls = ['mc-day'];
-            if (isDateInPeriod(prof, ds)) cls.push('period');
+            if (isDateInPeriod(prof, ds) || prof.flows[ds]) cls.push('period');
             else if (predSet.has(ds)) cls.push('pred');
             else if (st.ovulationDay && Math.abs(diffDays(ds, st.ovulationDay)) <= 1) cls.push('ovu');
             if (ds === uiState.selectedDate) cls.push('sel');
@@ -976,7 +914,7 @@
         }
 
         const sel = uiState.selectedDate;
-        const selInPeriod = isDateInPeriod(prof, sel);
+        const selInPeriod = isDateInPeriod(prof, sel) || !!prof.flows[sel];
         const selIsPredicted = !selInPeriod && predSet.has(sel);
         const selFlow = prof.flows[sel] || '';
         const uRec = state.user.moods[sel] || { mood: '', note: '' };
@@ -987,9 +925,7 @@
           <div class="mc-head">
             <button class="mc-btn-ghost" id="mc-close" type="button">关闭</button>
             <div style="display:flex;gap:6px;">
-              ${who === 'user'
-                ? '<button class="mc-btn-ghost" id="mc-mi-sync" type="button">同步小米健康</button>'
-                : '<button class="mc-btn-ghost" id="mc-ai-gen-cycle" type="button">更新周期</button>'}
+              ${who === 'char' ? '<button class="mc-btn-ghost" id="mc-ai-gen-cycle" type="button">更新周期</button>' : ''}
               <button class="mc-btn-ghost" id="mc-toggle-cfg" type="button">${uiState.showSettings ? '收起设置' : '周期/副API'}</button>
             </div>
           </div>
@@ -1054,7 +990,7 @@
               </div>
               ${selInPeriod ? `
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;padding:7px 10px;background:#faf5f6;border-radius:11px;">
-                <span style="font-size:11.5px;color:#7a5660;">${who === 'user' ? '今日经量（可手写/随小米同步）' : 'TA 今日经量（AI自动生成）'}</span>
+                <span style="font-size:11.5px;color:#7a5660;">${who === 'user' ? '今日经量' : 'TA 今日经量'}</span>
                 <div style="display:flex;gap:5px;">
                   ${FLOW_PRESETS.map(f => `<button class="mc-chip ${selFlow === f ? 'on' : ''}" data-flow="${f}" type="button" style="padding:3px 9px;font-size:11px;">${f}</button>`).join('')}
                 </div>
@@ -1071,7 +1007,6 @@
         </div>`;
 
         el.querySelector('#mc-close').addEventListener('click', closeModal);
-        el.querySelector('#mc-mi-sync')?.addEventListener('click', async () => { await syncFromXiaomiHealth(); renderModal(); });
         el.querySelector('#mc-ai-gen-cycle')?.addEventListener('click', async (ev) => {
             const btn = ev.currentTarget;
             btn.disabled = true;
@@ -1218,7 +1153,6 @@
         generateAiCycleProfile,
         setFlow,
         ensureAiTodayFlow,
-        syncFromXiaomiHealth,
         getSummaryBadge,
         getCharConfig,
         setCharSync(charId, patch) {

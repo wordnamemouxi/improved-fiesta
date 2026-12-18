@@ -3850,6 +3850,19 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         if (voiceConfig?.mode === 'whisper' && voiceConfig.analyzeProsody && window.MouxiVoiceProsody) {
             historySlice = historySlice.map(window.MouxiVoiceProsody.addToContext);
         }
+        let voiceRawAudioMap = null;
+        if (voiceConfig?.sendRawAudio && window.VoiceInputPlugin?.getVoiceAudioPayloads) {
+            try {
+                voiceRawAudioMap = await window.VoiceInputPlugin.getVoiceAudioPayloads(historySlice, { provider });
+            } catch (e) {
+                console.warn('[VoiceInput] 读取原声录音失败，已自动回退纯文字:', e);
+                voiceRawAudioMap = null;
+            }
+        }
+        const hasAttachedRawAudio = Boolean(voiceRawAudioMap && Object.keys(voiceRawAudioMap).length > 0);
+        if (hasAttachedRawAudio) {
+            systemPrompt += '\n[系统补充：用户最新发来的语音条已附带原始录音音频。你可以直接“听见”用户的声音，包括真实语气、情绪起伏、停顿、撒娇/委屈/开心等细节；如果用户在哼歌或唱歌，也能直接听出旋律、节奏、音准和唱得怎么样。请结合听到的真实声音自然回应，不要机械提及“我收到了音频文件”。]\n';
+        }
 
         if (provider === 'gemini') {
             let lastMsgTimeForAI = 0;
@@ -3900,6 +3913,11 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                     } else {
                         parts.unshift({text: prefix});
                     }
+                }
+
+                const attachedAudio = voiceRawAudioMap && msg.id ? voiceRawAudioMap[msg.id] : null;
+                if (attachedAudio && attachedAudio.base64) {
+                    parts.push({inline_data: {mime_type: attachedAudio.mimeType || 'audio/wav', data: attachedAudio.base64}});
                 }
 
                 return {role, parts};
@@ -4086,6 +4104,15 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                    } else {
                        content = prefix + msg.content;
                    }
+                   const attachedAudio = voiceRawAudioMap && msg.id ? voiceRawAudioMap[msg.id] : null;
+                   if (attachedAudio && attachedAudio.base64) {
+                       if (typeof content === 'string') {
+                           content = [{type: 'text', text: content}];
+                       }
+                       if (Array.isArray(content)) {
+                           content.push({type: 'input_audio', input_audio: {data: attachedAudio.base64, format: attachedAudio.format || 'wav'}});
+                       }
+                   }
                    
                    pushOrMergeMessage(msg.role, content);
                }
@@ -4240,6 +4267,8 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                             textContent += part.text;
                         } else if (part.type === 'image_url') {
                             textContent += "[图片：base64图片已在此简略]";
+                        } else if (part.type === 'input_audio') {
+                            textContent += "[音频：base64原声已在此简略]";
                         }
                     });
                     logText += textContent + "\n\n";
@@ -4261,7 +4290,9 @@ async function getAiReply(chatId, chatType, isBackground = false) {
                         if (part.text !== undefined) {
                             textContent += part.text;
                         } else if (part.inline_data) {
-                            textContent += "[图片：base64图片已在此简略]";
+                            textContent += String(part.inline_data.mime_type || '').startsWith('audio/')
+                                ? "[音频：base64原声已在此简略]"
+                                : "[图片：base64图片已在此简略]";
                         }
                     });
                 }
@@ -4291,6 +4322,26 @@ async function getAiReply(chatId, chatType, isBackground = false) {
         let response;
         try{response=await fetch(endpoint,{method:'POST',headers,body:serializedBody});}
         catch(error){failedHttp=true;throw error;}
+        if (hasAttachedRawAudio && !response.ok && [400, 415, 422].includes(response.status)) {
+            console.warn(`[VoiceInput] 当前接口拒绝音频输入 (HTTP ${response.status})，已自动静默降级为纯文字重试`);
+            if (Array.isArray(requestBody.contents)) {
+                requestBody.contents.forEach(c => {
+                    if (Array.isArray(c.parts)) {
+                        c.parts = c.parts.filter(p => !(p && p.inline_data && String(p.inline_data.mime_type || '').startsWith('audio/')));
+                    }
+                });
+            }
+            if (Array.isArray(requestBody.messages)) {
+                requestBody.messages.forEach(m => {
+                    if (Array.isArray(m.content)) {
+                        m.content = m.content.filter(p => !(p && p.type === 'input_audio'));
+                        if (m.content.length === 1 && m.content[0].type === 'text') m.content = m.content[0].text;
+                    }
+                });
+            }
+            try{response=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(requestBody)});}
+            catch(error){failedHttp=true;throw error;}
+        }
         globalThis.MouxiRequestDiagnostics?.timing?.('API响应头',performance.now()-networkStart);
         if (!response.ok) {
             failedHttp=[408,429,500,502,503,504].includes(response.status);

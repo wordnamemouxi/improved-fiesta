@@ -3735,47 +3735,52 @@ const backupSnapshot = (() => {
         if (!record(value)) throw new Error(label + '设置格式无效：' + lsKey);
         return value;
     };
+    const SNAPSHOT_PLUGIN_KEYS = {
+        sharedMusicLs: 'mouxi_shared_music_state',
+        systemScheduleLs: 'mouxi_system_schedule_v1',
+        cycleTrackerLs: 'mouxi_cycle_tracker_v1'
+    };
     register('shared-music', {
-        capture: () => readPluginAdapterJson(PLUGIN_BACKUP_KEYS.sharedMusicLs, '一起听音乐'),
+        capture: () => readPluginAdapterJson(SNAPSHOT_PLUGIN_KEYS.sharedMusicLs, '一起听音乐'),
         validate: value => value === null || record(value),
         apply: (value, { localFull = false } = {}) => {
             if (value === null) {
-                if (localFull) localStorage.removeItem(PLUGIN_BACKUP_KEYS.sharedMusicLs);
+                if (localFull) localStorage.removeItem(SNAPSHOT_PLUGIN_KEYS.sharedMusicLs);
                 return;
             }
             const next = localFull
                 ? value
-                : localFields(value, readPluginAdapterJson(PLUGIN_BACKUP_KEYS.sharedMusicLs, '一起听音乐'), { scoped: true, merge: true });
-            localStorage.setItem(PLUGIN_BACKUP_KEYS.sharedMusicLs, JSON.stringify(next));
+                : localFields(value, readPluginAdapterJson(SNAPSHOT_PLUGIN_KEYS.sharedMusicLs, '一起听音乐'), { scoped: true, merge: true });
+            localStorage.setItem(SNAPSHOT_PLUGIN_KEYS.sharedMusicLs, JSON.stringify(next));
         }
     });
 
     // System schedule plugin (alarms, calendar events, ringtone prefs)
     register('system-schedule', {
-        capture: () => readPluginAdapterJson(PLUGIN_BACKUP_KEYS.systemScheduleLs, '闹钟与日历'),
+        capture: () => readPluginAdapterJson(SNAPSHOT_PLUGIN_KEYS.systemScheduleLs, '闹钟与日历'),
         validate: value => value === null || record(value),
         apply: (value, { localFull = false } = {}) => {
             if (value === null) {
-                if (localFull) localStorage.removeItem(PLUGIN_BACKUP_KEYS.systemScheduleLs);
+                if (localFull) localStorage.removeItem(SNAPSHOT_PLUGIN_KEYS.systemScheduleLs);
                 return;
             }
-            localStorage.setItem(PLUGIN_BACKUP_KEYS.systemScheduleLs, JSON.stringify(value));
+            localStorage.setItem(SNAPSHOT_PLUGIN_KEYS.systemScheduleLs, JSON.stringify(value));
         }
     });
 
     // Cycle tracker & dual mood calendar plugin (redacts subApi.key on cloud)
     register('cycle-tracker', {
-        capture: () => readPluginAdapterJson(PLUGIN_BACKUP_KEYS.cycleTrackerLs, '生理期与心情'),
+        capture: () => readPluginAdapterJson(SNAPSHOT_PLUGIN_KEYS.cycleTrackerLs, '生理期与心情'),
         validate: value => value === null || record(value),
         apply: (value, { localFull = false } = {}) => {
             if (value === null) {
-                if (localFull) localStorage.removeItem(PLUGIN_BACKUP_KEYS.cycleTrackerLs);
+                if (localFull) localStorage.removeItem(SNAPSHOT_PLUGIN_KEYS.cycleTrackerLs);
                 return;
             }
             const next = localFull
                 ? value
-                : localFields(value, readPluginAdapterJson(PLUGIN_BACKUP_KEYS.cycleTrackerLs, '生理期与心情'), { scoped: true, merge: true });
-            localStorage.setItem(PLUGIN_BACKUP_KEYS.cycleTrackerLs, JSON.stringify(next));
+                : localFields(value, readPluginAdapterJson(SNAPSHOT_PLUGIN_KEYS.cycleTrackerLs, '生理期与心情'), { scoped: true, merge: true });
+            localStorage.setItem(SNAPSHOT_PLUGIN_KEYS.cycleTrackerLs, JSON.stringify(next));
         }
     });
 

@@ -664,32 +664,78 @@
             const id = String(charId || getActiveCharId());
             if (!id || id === 'default') return false;
             const cfg = getCharConfig(id);
-            const dedupeKey = eventType === 'alarm'
+            const isAlarm = eventType === 'alarm';
+            const isPlCreate = eventType === 'playlist_create';
+            const isPlAdd = eventType === 'playlist_add';
+            const dedupeKey = isAlarm
                 ? `alarm:${info.songName}:${info.hour}:${info.minute}`
-                : `listen:${info.songName}:${new Date().toISOString().slice(0, 10)}`;
+                : isPlCreate
+                    ? `pl_create:${info.playlistId || info.playlistTitle}`
+                    : isPlAdd
+                        ? `pl_add:${info.playlistTitle || '常驻红心歌单'}:${info.songName}`
+                        : `listen:${info.songName}:${new Date().toISOString().slice(0, 10)}`;
             if (cfg.memorySavedKeys.includes(dedupeKey)) return false;
 
-            const isAlarm = eventType === 'alarm';
             const timeRange = isAlarm ? `${fmtSec(info.startSec)}-${fmtSec(info.endSec)}` : '';
             const clockStr = isAlarm ? `${String(info.hour).padStart(2, '0')}:${String(info.minute).padStart(2, '0')}` : '';
 
-            await memoryRepository.create(id, {
-                kind: 'event',
-                title: isAlarm ? `提交《${info.songName}》闹铃请求` : `一起听过《${info.songName}》`,
-                summary: isAlarm
-                    ? `向系统提交了 ${clockStr} 的闹铃请求，使用《${info.songName}》的 ${timeRange} 片段。`
-                    : `和用户一起听了《${info.songName}》${info.artists ? '（' + info.artists + '）' : ''}${info.permanent ? '，并收藏进了常驻歌单' : ''}。`,
-                details: isAlarm
-                    ? `歌曲：《${info.songName}》；剪辑片段：${timeRange}；闹铃时间：${clockStr}；备注：${info.label || '音乐闹铃'}。`
-                    : `距离显示：${estimateDistanceForChar(id)}；来源：一起听。`,
-                eventAt: Date.now(),
-                keywords: ['一起听', '音乐', isAlarm ? '闹钟' : '听歌', String(info.songName || ''), String(info.artists || '')].filter(Boolean),
-                objects: [String(info.songName || '')].filter(Boolean),
-                importance: isAlarm ? 0.72 : 0.58,
-                baseStrength: isAlarm ? 0.72 : 0.58,
-                source: 'shared_music',
-                enabled: true
-            });
+            let record;
+            if (isPlCreate) {
+                const tracks = Array.isArray(info.tracks) ? info.tracks : [];
+                const plTitle = String(info.playlistTitle || '专属歌单');
+                const trackLines = tracks.map(t => `《${t.name}》${t.artists ? '-' + t.artists : ''}`).join('、');
+                const topNames = tracks.slice(0, 8).map(t => String(t.name || '')).filter(Boolean);
+                record = {
+                    kind: 'fact',
+                    title: `我的歌单《${plTitle}》`,
+                    summary: `创建了专属歌单《${plTitle}》（共 ${tracks.length} 首）${info.description ? '：' + info.description : ''}，收录了 ${tracks.slice(0, 6).map(t => `《${t.name}》`).join('、')}${tracks.length > 6 ? ' 等歌曲' : ''}。`,
+                    details: `歌单名：《${plTitle}》；共 ${tracks.length} 首；完整曲目：${trackLines}。`,
+                    eventAt: Date.now(),
+                    keywords: ['一起听', '歌单', '音乐', plTitle, ...topNames].filter(Boolean),
+                    objects: [plTitle, ...topNames].filter(Boolean),
+                    importance: 0.78,
+                    baseStrength: 0.78,
+                    source: 'shared_music',
+                    enabled: true
+                };
+            } else if (isPlAdd) {
+                const plTitle = String(info.playlistTitle || '常驻红心歌单');
+                const song = String(info.songName || '');
+                const artist = String(info.artists || '');
+                record = {
+                    kind: 'fact',
+                    title: `歌单《${plTitle}》加入《${song}》`,
+                    summary: `把《${song}》${artist ? '（' + artist + '）' : ''}加入到了《${plTitle}》中。`,
+                    details: `歌单名：《${plTitle}》；歌曲：《${song}》${artist ? ' - ' + artist : ''}；来源：一起听。`,
+                    eventAt: Date.now(),
+                    keywords: ['一起听', '歌单', '音乐', plTitle, song, artist].filter(Boolean),
+                    objects: [plTitle, song].filter(Boolean),
+                    importance: 0.68,
+                    baseStrength: 0.68,
+                    source: 'shared_music',
+                    enabled: true
+                };
+            } else {
+                record = {
+                    kind: 'event',
+                    title: isAlarm ? `提交《${info.songName}》闹铃请求` : `一起听过《${info.songName}》`,
+                    summary: isAlarm
+                        ? `向系统提交了 ${clockStr} 的闹铃请求，使用《${info.songName}》的 ${timeRange} 片段。`
+                        : `和用户一起听了《${info.songName}》${info.artists ? '（' + info.artists + '）' : ''}${info.permanent ? '，并收藏进了常驻歌单' : ''}。`,
+                    details: isAlarm
+                        ? `歌曲：《${info.songName}》；剪辑片段：${timeRange}；闹铃时间：${clockStr}；备注：${info.label || '音乐闹铃'}。`
+                        : `距离显示：${estimateDistanceForChar(id)}；来源：一起听。`,
+                    eventAt: Date.now(),
+                    keywords: ['一起听', '音乐', isAlarm ? '闹钟' : '听歌', String(info.songName || ''), String(info.artists || '')].filter(Boolean),
+                    objects: [String(info.songName || '')].filter(Boolean),
+                    importance: isAlarm ? 0.72 : 0.58,
+                    baseStrength: isAlarm ? 0.72 : 0.58,
+                    source: 'shared_music',
+                    enabled: true
+                };
+            }
+
+            await memoryRepository.create(id, record);
 
             cfg.memorySavedKeys.unshift(dedupeKey);
             if (cfg.memorySavedKeys.length > 80) cfg.memorySavedKeys.length = 80;
@@ -1015,8 +1061,17 @@
         const id = String(charId || getActiveCharId());
         const cfg = getCharConfig(id);
         const item = { ...track, permanent: true, addedAt: Date.now() };
+        let addedNew = false;
         if (!cfg.playlist.some(t => String(t.id) === String(item.id))) {
             cfg.playlist.unshift(item);
+            addedNew = true;
+        }
+        if (addedNew && item.name) {
+            void syncMusicEventToLongTermMemory(id, 'playlist_add', {
+                playlistTitle: '常驻红心歌单',
+                songName: item.name,
+                artists: item.artists || ''
+            });
         }
         if (cfg.currentTrack && String(cfg.currentTrack.id) === String(item.id)) {
             cfg.currentTrack.permanent = true;
@@ -1300,6 +1355,12 @@
             };
             cfg.charPlaylists.unshift(newPl);
             await saveState();
+            void syncMusicEventToLongTermMemory(charId, 'playlist_create', {
+                playlistId: newPl.id,
+                playlistTitle: newPl.title,
+                description: newPl.description,
+                tracks: matched
+            });
             const distSuffix = distanceUpdated ? '，并已顺手补全距离' : '';
             showToast(`已存入角色歌单《${newPl.title}》（${matched.length} 首）${distSuffix}`);
             return newPl;
@@ -1558,7 +1619,14 @@
             ? `状态：你们正在一起听（${cfg.sessionStatus === 'playing' ? '播放中' : '已暂停'}）《${cfg.currentTrack.name}》${cfg.currentTrack.artists ? '-' + cfg.currentTrack.artists : ''}${liveDetail}；常驻歌单共${count}首${sampleTitles ? '（含' + sampleTitles + '）' : ''}。`
             : `状态：当前未在播放；常驻歌单共${count}首${sampleTitles ? '（含' + sampleTitles + '）' : ''}。`;
 
-        const histLine = listenedText ? `\n曾一起听过：${listenedText}。` : '';
+        const charPlSummary = (Array.isArray(cfg.charPlaylists) ? cfg.charPlaylists : []).slice(0, 3)
+            .map(pl => {
+                const ts = Array.isArray(pl.tracks) ? pl.tracks : [];
+                const preview = ts.slice(0, 5).map(t => `《${t.name}》`).join('、');
+                return `《${pl.title}》(${ts.length}首${preview ? '，含' + preview : ''})`;
+            }).join('；');
+        const charPlLine = charPlSummary ? `\n你的专属歌单：${charPlSummary}。` : '';
+        const histLine = (listenedText ? `\n曾一起听过：${listenedText}。` : '') + charPlLine;
         const alarmLine = alarmsText ? `\n已提交的闹铃请求：${alarmsText}。` : '';
         const ruleLine = [
             '',

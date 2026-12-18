@@ -532,11 +532,23 @@ ${choices.length ? '搜索半径'+radius+'km，共'+choices.length+'家真实门
         const kw = String(keyword || '').trim();
         const encKw = encodeURIComponent(kw);
         if (platform === 'taobao') {
-            openExternalUrl(`taobao://s.m.taobao.com/h5?q=${encKw}`, `https://s.taobao.com/search?q=${encKw}`, kw, `已复制「${kw}」，正在前往淘宝闪购…`);
+            const flashUrl = 'https://h5.ele.me/';
+            openExternalUrl(
+                `taobao://m.taobao.com/tbopen/index.html?h5Url=${encodeURIComponent(flashUrl)}`,
+                flashUrl,
+                kw,
+                `已复制「${kw}」，正在前往淘宝闪购…`
+            );
         } else if (platform === 'meituan') {
             openExternalUrl(`imeituan://www.meituan.com/search?q=${encKw}`, `https://h5.waimai.meituan.com/waimai/mindex/home`, kw, `已复制「${kw}」，正在前往美团外卖…`);
         } else if (platform === 'tb-coupon') {
-            openExternalUrl('taobao://m.taobao.com/', 'https://h5.ele.me/', kw, '正在打开淘宝闪购领红包…');
+            const flashCouponUrl = 'https://tb.ele.me/';
+            openExternalUrl(
+                `taobao://m.taobao.com/tbopen/index.html?h5Url=${encodeURIComponent(flashCouponUrl)}`,
+                'https://h5.ele.me/',
+                kw,
+                '正在打开淘宝闪购领红包…'
+            );
         } else if (platform === 'mt-coupon') {
             openExternalUrl('imeituan://www.meituan.com/waimai/home', 'https://h5.waimai.meituan.com/waimai/mindex/home', kw, '正在打开美团领神券…');
         } else if (platform === 'amap') {

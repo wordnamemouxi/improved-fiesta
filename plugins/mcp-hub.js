@@ -1988,27 +1988,56 @@
         const modal = document.getElementById(MODAL_ID);
         if (!modal) return;
         const nativeReady = hasNativeBridge();
+        const prevTab = modal.dataset.activeTab || '';
+        const existingBody = modal.querySelector('.mx-mcp-body');
+        const shouldKeepScroll = Boolean(existingBody && prevTab === activeTab);
+        const savedScrollTop = shouldKeepScroll ? existingBody.scrollTop : 0;
+
         const bodyHtml = activeTab === 'servers'
             ? renderServersTab()
             : (activeTab === 'chars' ? renderCharsTab() : renderLogsTab());
 
-        modal.innerHTML = `
-            <div class="mx-mcp-header">
-                <div class="mx-mcp-title-wrap">
-                    <div class="mx-mcp-title">MCP 工具中心</div>
-                    <span class="mx-mcp-pill ${nativeReady ? 'native' : 'web'}">
-                        ${nativeReady ? '● 原生桥接已就绪' : '● 浏览器直连模式'}
-                    </span>
+        if (!existingBody) {
+            modal.innerHTML = `
+                <div class="mx-mcp-header">
+                    <div class="mx-mcp-title-wrap">
+                        <div class="mx-mcp-title">MCP 工具中心</div>
+                        <span class="mx-mcp-pill ${nativeReady ? 'native' : 'web'}">
+                            ${nativeReady ? '● 原生桥接已就绪' : '● 浏览器直连模式'}
+                        </span>
+                    </div>
+                    <button type="button" class="mx-mcp-close" data-act="close">关闭</button>
                 </div>
-                <button type="button" class="mx-mcp-close" data-act="close">关闭</button>
-            </div>
-            <div class="mx-mcp-tabs">
-                <button type="button" class="mx-mcp-tab ${activeTab === 'servers' ? 'active' : ''}" data-act="tab" data-tab="servers">服务与工具</button>
-                <button type="button" class="mx-mcp-tab ${activeTab === 'chars' ? 'active' : ''}" data-act="tab" data-tab="chars">角色授权</button>
-                <button type="button" class="mx-mcp-tab ${activeTab === 'logs' ? 'active' : ''}" data-act="tab" data-tab="logs">调用日志</button>
-            </div>
-            <div class="mx-mcp-body">${bodyHtml}</div>
-        `;
+                <div class="mx-mcp-tabs">
+                    <button type="button" class="mx-mcp-tab ${activeTab === 'servers' ? 'active' : ''}" data-act="tab" data-tab="servers">服务与工具</button>
+                    <button type="button" class="mx-mcp-tab ${activeTab === 'chars' ? 'active' : ''}" data-act="tab" data-tab="chars">角色授权</button>
+                    <button type="button" class="mx-mcp-tab ${activeTab === 'logs' ? 'active' : ''}" data-act="tab" data-tab="logs">调用日志</button>
+                </div>
+                <div class="mx-mcp-body">${bodyHtml}</div>
+            `;
+        } else {
+            const pill = modal.querySelector('.mx-mcp-pill');
+            if (pill) {
+                pill.className = `mx-mcp-pill ${nativeReady ? 'native' : 'web'}`;
+                pill.textContent = nativeReady ? '● 原生桥接已就绪' : '● 浏览器直连模式';
+            }
+            modal.querySelectorAll('.mx-mcp-tab').forEach(tabBtn => {
+                tabBtn.classList.toggle('active', tabBtn.dataset.tab === activeTab);
+            });
+            existingBody.innerHTML = bodyHtml;
+        }
+
+        modal.dataset.activeTab = activeTab;
+        const bodyEl = modal.querySelector('.mx-mcp-body');
+        if (bodyEl) {
+            const targetTop = shouldKeepScroll ? savedScrollTop : 0;
+            bodyEl.scrollTop = targetTop;
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => {
+                    bodyEl.scrollTop = targetTop;
+                });
+            }
+        }
     }
 
     function handleModalClick(e) {
@@ -2135,7 +2164,7 @@
     }
 
     window.MouxiMcpHub = {
-        version: '20261219-07',
+        version: '20261220-01',
         open,
         close,
         prepareChatContext,

@@ -420,6 +420,7 @@ function loadSettingsToSidebar() {
             });
         }
         
+        window.CharMediaVault?.refreshSettingsBar?.(e);
         document.getElementById('setting-my-avatar-preview').src = e.myAvatar;
         document.getElementById('setting-my-name').value = e.myName;
         document.getElementById('setting-my-remark-name').value = e.myRemarkName || '';

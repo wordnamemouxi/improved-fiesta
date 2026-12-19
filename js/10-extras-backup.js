@@ -7057,6 +7057,7 @@ function setupGalleryManagement() {
     if (addGalleryBtn) addGalleryBtn.addEventListener('click', () => {
         document.getElementById('gallery-item-id').value = '';
         document.getElementById('gallery-item-name').value = '';
+        document.getElementById('gallery-item-desc').value = '';
         document.getElementById('gallery-item-url').value = '';
         const preview = document.getElementById('gallery-item-preview');
         preview.innerHTML = '预览';
@@ -7111,6 +7112,8 @@ function setupGalleryManagement() {
             const id = document.getElementById('gallery-item-id').value;
             const name = document.getElementById('gallery-item-name').value.trim();
             const url = document.getElementById('gallery-item-url').value.trim();
+            const descEl = document.getElementById('gallery-item-desc');
+            const desc = descEl ? descEl.value.trim() : '';
             
             if (!name || !url) return showToast('请填写完整信息');
             
@@ -7122,13 +7125,14 @@ function setupGalleryManagement() {
             if (id) {
                 const index = char.gallery.findIndex(p => p.id === id);
                 if (index > -1) {
-                    char.gallery[index] = { ...char.gallery[index], name, url };
+                    char.gallery[index] = { ...char.gallery[index], name, url, desc };
                 }
             } else {
                 char.gallery.push({
                     id: `pic_${Date.now()}`,
                     name,
-                    url
+                    url,
+                    desc
                 });
             }
             
@@ -7292,15 +7296,21 @@ function renderGalleryList(char) {
         el.style.gap = '10px';
         el.style.cursor = 'pointer';
         
+        const sourceBadge = item.source === 'user' ? '<span class="cmv-user-badge">来自你</span>' : '';
+        const subtitle = item.desc ? item.desc : (item.url && item.url.startsWith('data:') ? '本地图片' : item.url);
         el.innerHTML = `
-            <div style="width: 50px; height: 50px; background-image: url('${item.url}'); background-size: cover; background-position: center; border-radius: 4px; flex-shrink: 0;"></div>
+            <div style="width: 50px; height: 50px; background-size: cover; background-position: center; border-radius: 4px; flex-shrink: 0;"></div>
             <div style="flex: 1; overflow: hidden;">
-                <div style="font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px;">${item.name}</div>
-                <div style="font-size: 12px; color: #999; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${item.url}</div>
+                <div style="font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px;">${sourceBadge}</div>
+                <div style="font-size: 12px; color: #999; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
             </div>
             <button class="btn btn-danger btn-small delete-btn" style="padding: 4px 8px;">删除</button>
         `;
         
+        el.firstElementChild.style.backgroundImage = 'url(' + JSON.stringify(String(item.url || '')) + ')';
+        const meta = el.children[1];
+        meta.firstElementChild.prepend(document.createTextNode(item.name || ''));
+        meta.lastElementChild.textContent = subtitle || '';
         el.querySelector('.delete-btn').addEventListener('click', async (e) => {
             e.stopPropagation();
             if (confirm(`确定删除图片“${item.name}”吗？`)) {
@@ -7315,6 +7325,8 @@ function renderGalleryList(char) {
             document.getElementById('gallery-item-id').value = item.id;
             document.getElementById('gallery-item-name').value = item.name;
             document.getElementById('gallery-item-url').value = item.url;
+            const descInput = document.getElementById('gallery-item-desc');
+            if (descInput) descInput.value = item.desc || '';
             const preview = document.getElementById('gallery-item-preview');
             preview.style.backgroundImage = `url(${item.url})`;
             preview.textContent = '';

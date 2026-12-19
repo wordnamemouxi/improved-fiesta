@@ -3701,8 +3701,9 @@ function showChatGeneratingPopup(chatId, chatType) {
 }
 
 // AI 交互逻辑
-async function getAiReply(chatId, chatType, isBackground = false, _foodOverride = null) {
+async function getAiReply(chatId, chatType, isBackground = false, _foodOverride = null, _mcpOverride = null) {
     let deferredFoodRetryRound = null;
+    let deferredMcpRetryRound = null;
     const __chatFlightKey = toChatFlightKey(chatId);
     if (__uwuInFlightChatIds.has(__chatFlightKey) || (isGenerating && !isBackground && toChatFlightKey(currentChatId) === __chatFlightKey)) {
         if (!isBackground) showChatGeneratingPopup(chatId, chatType);
@@ -3850,6 +3851,13 @@ async function getAiReply(chatId, chatType, isBackground = false, _foodOverride 
                     : await window.MouxiFoodPicker.prepareChatContext(chat, historySlice, foodRound);
                 if (foodCtx) systemPrompt += '\n' + foodCtx + '\n';
             } catch (e) { console.warn('[FoodPicker] prepareChatContext failed:', e); }
+        }
+        const mcpRound = _mcpOverride || { callsMade: 0, results: [] };
+        if (!isBackground && chatType === 'private' && window.MouxiMcpHub?.prepareChatContext) {
+            try {
+                const mcpCtx = window.MouxiMcpHub.prepareChatContext(chat, historySlice, mcpRound);
+                if (mcpCtx) systemPrompt += '\n' + mcpCtx + '\n';
+            } catch (e) { console.warn('[McpHub] prepareChatContext failed:', e); }
         }
         const lastCall = [...(chat.callHistory || [])].reverse().find(record => record.status);
         if (lastCall) {
@@ -4373,9 +4381,12 @@ async function getAiReply(chatId, chatType, isBackground = false, _foodOverride 
         
         let completed;
         if (streamEnabled) {
-            completed = await processStream(response, chat, provider, chatId, chatType, isBackground, callGuard, foodRound);
+            completed = await processStream(response, chat, provider, chatId, chatType, isBackground, callGuard, foodRound, mcpRound);
             if (completed?.deferredFoodRetryRound) {
                 deferredFoodRetryRound = completed.deferredFoodRetryRound;
+                completed = null;
+            } else if (completed?.deferredMcpRetryRound) {
+                deferredMcpRetryRound = completed.deferredMcpRetryRound;
                 completed = null;
             }
         } else {
@@ -4417,8 +4428,25 @@ async function getAiReply(chatId, chatType, isBackground = false, _foodOverride 
                     completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
                 }
             } else {
-                await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, chatId, chatType, isBackground, callGuard);
-                completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
+                const aiMcpCall = (!isBackground && chatType === 'private' && window.MouxiMcpHub?.extractAiToolCall)
+                    ? window.MouxiMcpHub.extractAiToolCall(fullResponse, mcpRound, chat)
+                    : null;
+                if (aiMcpCall && window.MouxiMcpHub?.executeAiToolCall) {
+                    const nextMcpRound = await window.MouxiMcpHub.executeAiToolCall(mcpRound, aiMcpCall, chat);
+                    if (nextMcpRound) {
+                        deferredMcpRetryRound = nextMcpRound;
+                    } else {
+                        let normalizedReply = foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse;
+                        if (window.MouxiMcpHub?.normalizeReply) normalizedReply = window.MouxiMcpHub.normalizeReply(normalizedReply, mcpRound);
+                        await handleAiReplyContent(normalizedReply, chat, chatId, chatType, isBackground, callGuard);
+                        completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
+                    }
+                } else {
+                    let normalizedReply = foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse;
+                    if (window.MouxiMcpHub?.normalizeReply) normalizedReply = window.MouxiMcpHub.normalizeReply(normalizedReply, mcpRound);
+                    await handleAiReplyContent(normalizedReply, chat, chatId, chatType, isBackground, callGuard);
+                    completed = { usage: memoryPrompt.parseUsage(result), estimatedOutput: countTextTokens(fullResponse) };
+                }
             }
         }
         try {
@@ -4467,11 +4495,14 @@ async function getAiReply(chatId, chatType, isBackground = false, _foodOverride 
         }
     }
     if (deferredFoodRetryRound) {
-        return getAiReply(chatId, chatType, isBackground, deferredFoodRetryRound);
+        return getAiReply(chatId, chatType, isBackground, deferredFoodRetryRound, _mcpOverride);
+    }
+    if (deferredMcpRetryRound) {
+        return getAiReply(chatId, chatType, isBackground, _foodOverride, deferredMcpRetryRound);
     }
 }
 
-async function processStream(response, chat, apiType, targetChatId, targetChatType, isBackground = false, callGuard, foodRound) {
+async function processStream(response, chat, apiType, targetChatId, targetChatType, isBackground = false, callGuard, foodRound, mcpRound) {
     const reader = response.body.getReader(), decoder = new TextDecoder();
     let fullResponse = "", nativeReasoning = "", accumulatedChunk = "", usage = null;
     for (; ;) {
@@ -4526,7 +4557,18 @@ async function processStream(response, chat, apiType, targetChatId, targetChatTy
             return { usage, estimatedOutput: countTextTokens(fullResponse), deferredFoodRetryRound: nextRound };
         }
     }
-    await handleAiReplyContent(foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse, chat, targetChatId, targetChatType, isBackground, callGuard);
+    const aiMcpCall = (!isBackground && targetChatType === 'private' && window.MouxiMcpHub?.extractAiToolCall)
+        ? window.MouxiMcpHub.extractAiToolCall(fullResponse, mcpRound, chat)
+        : null;
+    if (aiMcpCall && window.MouxiMcpHub?.executeAiToolCall) {
+        const nextMcpRound = await window.MouxiMcpHub.executeAiToolCall(mcpRound, aiMcpCall, chat);
+        if (nextMcpRound) {
+            return { usage, estimatedOutput: countTextTokens(fullResponse), deferredMcpRetryRound: nextMcpRound };
+        }
+    }
+    let normalizedReply = foodRound?.mode ? window.MouxiFoodPicker.normalizeReply(fullResponse, foodRound) : fullResponse;
+    if (window.MouxiMcpHub?.normalizeReply) normalizedReply = window.MouxiMcpHub.normalizeReply(normalizedReply, mcpRound);
+    await handleAiReplyContent(normalizedReply, chat, targetChatId, targetChatType, isBackground, callGuard);
     return { usage, estimatedOutput: countTextTokens(fullResponse) };
 }
 

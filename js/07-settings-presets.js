@@ -1520,7 +1520,9 @@ function getDefaultSecondaryApiRoutes() {
         journal: false,
         peek: false,
         shop: false,
-        batteryReminder: false
+        batteryReminder: false,
+        memoryOrganizer: false,
+        theater: false
     };
 }
 

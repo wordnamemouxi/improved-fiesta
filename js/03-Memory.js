@@ -1945,9 +1945,200 @@ const memoryManagement = (() => {
         return archive ? `仅存档「${archive.name}」` : '原存档不可用';
     }
 
+    function ensureMemoryV2Styles() {
+        if (document.getElementById('mouxi-memory-ui-v2-style')) return;
+        const st = document.createElement('style');
+        st.id = 'mouxi-memory-ui-v2-style';
+        st.textContent = `
+        #memory-management-screen { background: #f2f2f2; color: #2a3032; }
+        #memory-management-screen .uwu-memory-undo-banner {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            background: #edf5fa; border: 1px solid #cde2ef; border-radius: 14px;
+            padding: 10px 12px; margin: 8px 0 10px; font-size: 12.5px; color: #274454;
+        }
+        #memory-management-screen .uwu-memory-undo-btn {
+            flex: none; border: 1px solid #b8d5e7; background: #fff; color: #24465a;
+            border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        #memory-management-screen .uwu-badge-new {
+            background: #e3f2fd; color: #195e83; border: 1px solid #c5e1f5; font-weight: 600;
+        }
+        #memory-management-screen .uwu-memory-card {
+            background: #fff; border: 1px solid #e5e8ec; border-radius: 16px;
+            padding: 13px 14px; margin-bottom: 10px; box-shadow: 0 1px 3px rgba(15,23,42,0.03);
+            transition: border-color 0.15s, background 0.15s;
+        }
+        #memory-management-screen .uwu-memory-card.is-batch-selected {
+            border-color: #6ea9cc; background: #f6fbfe;
+        }
+        #memory-management-screen .uwu-memory-card-head {
+            display: flex; align-items: flex-start; gap: 8px;
+        }
+        #memory-management-screen .uwu-batch-cb {
+            width: 18px; height: 18px; margin-top: 2px; accent-color: #2a3032; flex: none; cursor: pointer;
+        }
+        #memory-management-screen .uwu-memory-card-footer {
+            display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 9px;
+            border-top: 1px solid #f0f2f5;
+        }
+        #memory-management-screen .uwu-memory-card-footer button {
+            border: 1px solid #e3e7eb; background: #f7f9fb; color: #2a3032;
+            border-radius: 9px; padding: 5px 11px; font-size: 12px; cursor: pointer;
+        }
+        #memory-management-screen .uwu-memory-card-footer button.uwu-btn-danger {
+            color: #c63636; background: #fff6f6; border-color: #f3d4d4; margin-left: auto;
+        }
+        #memory-management-screen .uwu-batch-toggle-btn {
+            border: 1px solid #dbe1e6; background: #fff; color: #2a3032;
+            border-radius: 10px; padding: 6px 11px; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+        }
+        #memory-management-screen .uwu-batch-toggle-btn.active {
+            background: #2a3032; color: #fff; border-color: #2a3032;
+        }
+        #memory-management-screen .uwu-batch-bar[hidden] { display: none !important; }
+        #memory-management-screen .uwu-batch-bar {
+            position: sticky; bottom: 10px; z-index: 20;
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            background: #ffffff; border: 1px solid #dce3e8; border-radius: 16px;
+            padding: 10px 12px; margin-top: 12px; box-shadow: 0 8px 24px rgba(15,23,42,0.12);
+        }
+        #memory-management-screen .uwu-batch-bar-actions { display: flex; gap: 6px; align-items: center; }
+        #memory-management-screen .uwu-batch-bar button {
+            border: 1px solid #e3e7eb; background: #f5f7f9; color: #2a3032;
+            border-radius: 10px; padding: 6px 12px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+        }
+        #memory-management-screen .uwu-batch-bar button.danger {
+            background: #d93838; color: #fff; border-color: #d93838;
+        }
+        #memory-management-screen .uwu-batch-bar button:disabled { opacity: 0.45; cursor: not-allowed; }
+        dialog.uwu-memory-dialog.uwu-memory-edit-v2 {
+            width: min(96vw, 480px); max-height: 88vh; padding: 0; border-radius: 20px;
+            background: #f5f7f9; color: #2a3032; overflow: hidden; display: flex; flex-direction: column;
+            box-shadow: 0 18px 48px rgba(15,23,42,0.22);
+        }
+        dialog.uwu-memory-dialog.uwu-memory-edit-v2:not([open]) { display: none; }
+        .uwu-edit-head {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 14px 16px; background: #fff; border-bottom: 1px solid #e5e8ec;
+        }
+        .uwu-edit-head h2 { margin: 0; font-size: 16px; font-weight: 600; color: #2a3032; }
+        .uwu-edit-close {
+            width: 30px; height: 30px; border-radius: 999px; border: 1px solid #e3e7eb;
+            background: #f5f7f9; color: #59636e; font-size: 16px; line-height: 1; cursor: pointer;
+        }
+        .uwu-edit-scroll { flex: 1; overflow-y: auto; padding: 12px 14px 16px; }
+        .uwu-edit-scroll form { display: flex; flex-direction: column; gap: 10px; }
+        .uwu-edit-scroll label {
+            display: flex; flex-direction: column; gap: 5px; background: #fff;
+            border: 1px solid #e5e8ec; border-radius: 13px; padding: 10px 12px;
+            font-size: 12.5px; font-weight: 600; color: #4a5560;
+        }
+        .uwu-edit-scroll label:has(input[type="checkbox"]) {
+            flex-direction: row-reverse; align-items: center; justify-content: space-between;
+        }
+        .uwu-edit-scroll input[type="text"],
+        .uwu-edit-scroll input[type="number"],
+        .uwu-edit-scroll input[type="date"],
+        .uwu-edit-scroll input[type="datetime-local"],
+        .uwu-edit-scroll input[type="search"],
+        .uwu-edit-scroll select,
+        .uwu-edit-scroll textarea {
+            width: 100%; box-sizing: border-box; border: 1px solid #e0e5ea; border-radius: 10px;
+            padding: 8px 10px; font-size: 13.5px; font-weight: 400; color: #2a3032; background: #fafbfc;
+        }
+        .uwu-edit-scroll textarea { min-height: 76px; resize: vertical; line-height: 1.5; }
+        .uwu-pill-group { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+        .uwu-pill-btn {
+            border: 1px solid #dce2e8; background: #f5f7f9; color: #4a5560;
+            border-radius: 999px; padding: 5px 11px; font-size: 12px; font-weight: 500; cursor: pointer;
+        }
+        .uwu-pill-btn.active {
+            background: #2a3032; color: #fff; border-color: #2a3032;
+        }
+        .uwu-edit-foot {
+            display: flex; gap: 10px; padding: 12px 14px; background: #fff;
+            border-top: 1px solid #e5e8ec;
+        }
+        .uwu-edit-foot button {
+            flex: 1; padding: 10px 12px; border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer;
+        }
+        .uwu-edit-foot .uwu-edit-cancel {
+            border: 1px solid #dce2e8; background: #f5f7f9; color: #4a5560; flex: 0.7;
+        }
+        .uwu-edit-foot .uwu-edit-save {
+            border: none; background: #cee4f1; color: #1f3340;
+        }
+        dialog.uwu-confirm-sheet {
+            width: min(92vw, 380px); padding: 18px 16px 16px; border: 0; border-radius: 18px;
+            background: #fff; color: #2a3032; box-shadow: 0 18px 44px rgba(15,23,42,0.22);
+        }
+        dialog.uwu-confirm-sheet::backdrop { background: rgba(15, 23, 42, 0.42); backdrop-filter: blur(2px); }
+        dialog.uwu-confirm-sheet h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+        dialog.uwu-confirm-sheet p { margin: 0 0 16px; font-size: 13px; color: #59636e; line-height: 1.5; }
+        .uwu-confirm-actions { display: flex; gap: 10px; }
+        .uwu-confirm-actions button {
+            flex: 1; padding: 10px 12px; border-radius: 11px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+        }
+        .uwu-confirm-actions .cancel { border: 1px solid #e0e5ea; background: #f5f7f9; color: #4a5560; }
+        .uwu-confirm-actions .ok { border: none; background: #cee4f1; color: #1f3340; }
+        .uwu-confirm-actions .ok.danger { background: #d93838; color: #fff; }
+        `;
+        document.head.appendChild(st);
+    }
+
+    function confirmMemoryAction({ title, desc, confirmText = '确认', danger = false }) {
+        ensureMemoryV2Styles();
+        return new Promise(resolve => {
+            const dlg = element('dialog', undefined, { className: 'uwu-confirm-sheet' });
+            const h3 = element('h3', title);
+            const p = element('p', desc);
+            const actions = element('div', undefined, { className: 'uwu-confirm-actions' });
+            const cancelBtn = element('button', '取消', { type: 'button', className: 'cancel' });
+            const okBtn = element('button', confirmText, { type: 'button', className: danger ? 'ok danger' : 'ok' });
+            let settled = false;
+            const finish = val => {
+                if (settled) return;
+                settled = true;
+                dlg.close();
+                resolve(val);
+            };
+            cancelBtn.addEventListener('click', () => finish(false));
+            okBtn.addEventListener('click', () => finish(true));
+            dlg.addEventListener('cancel', e => { e.preventDefault(); finish(false); });
+            dlg.addEventListener('close', () => dlg.remove(), { once: true });
+            actions.append(cancelBtn, okBtn);
+            dlg.append(h3, p, actions);
+            document.body.append(dlg);
+            dlg.showModal();
+        });
+    }
+
+    function attachPillSelector(selectEl, items) {
+        const group = element('div', undefined, { className: 'uwu-pill-group' });
+        const buttons = [];
+        const sync = () => {
+            buttons.forEach(b => b.classList.toggle('active', b.dataset.val === selectEl.value));
+        };
+        for (const [val, label] of Object.entries(items)) {
+            const b = element('button', label, { type: 'button', className: 'uwu-pill-btn' });
+            b.dataset.val = val;
+            b.addEventListener('click', () => {
+                selectEl.value = val;
+                selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                sync();
+            });
+            buttons.push(b);
+            group.append(b);
+        }
+        selectEl.style.display = 'none';
+        selectEl.parentElement.append(group);
+        sync();
+    }
+
     function edit(character, kind, existing, afterSave, copy = false, initialClass = 'ordinary') {
         const { id: characterId } = character;
-        const editor = element('dialog', undefined, { className: 'uwu-memory-dialog' });
+        ensureMemoryV2Styles();
+        const editor = element('dialog', undefined, { className: 'uwu-memory-dialog uwu-memory-edit-v2' });
         const form = element('form');
         const status = element('p');
         status.setAttribute('role', 'status');
@@ -2074,8 +2265,10 @@ const memoryManagement = (() => {
             linkCandidates = entries.filter(entry => entry.id !== existing?.id);
             renderLinkPicker();
         }).catch(error => { status.textContent = error.message; });
-        const save = element('button', '保存', { type: 'submit', className: 'btn btn-primary' });
-        form.append(save, status);
+        if (controls.recallClass) attachPillSelector(controls.recallClass, recallClasses);
+        if (controls.clarityPreset) attachPillSelector(controls.clarityPreset, { auto: '自动', clear: '清晰', impression: '有印象', fuzzy: '模糊' });
+        const save = element('button', '保存记忆', { type: 'button', className: 'uwu-edit-save' });
+        form.append(status);
         form.addEventListener('submit', async event => {
             event.preventDefault();
             if (save.disabled) return;
@@ -2132,8 +2325,19 @@ const memoryManagement = (() => {
         editor.addEventListener('close', () => editor.remove(), { once: true });
         const category = existing?.recallClass ?? initialClass;
         const heading = kind !== 'code' && category !== 'ordinary' ? recallClasses[category] : typeNames[kind];
-        editor.append(element('h2', `${copy ? '复制' : existing ? '编辑' : '新建'}${heading}`),
-            form, button('取消', () => editor.close()));
+        const editHead = element('div', undefined, { className: 'uwu-edit-head' });
+        const closeX = element('button', '×', { type: 'button', className: 'uwu-edit-close' });
+        closeX.setAttribute('aria-label', '关闭');
+        closeX.addEventListener('click', () => editor.close());
+        editHead.append(element('h2', `${copy ? '复制' : existing ? '编辑' : '新建'}${heading}`), closeX);
+        const editScroll = element('div', undefined, { className: 'uwu-edit-scroll' });
+        editScroll.append(form);
+        const editFoot = element('div', undefined, { className: 'uwu-edit-foot' });
+        const cancelBtn = element('button', '取消', { type: 'button', className: 'uwu-edit-cancel' });
+        cancelBtn.addEventListener('click', () => editor.close());
+        save.addEventListener('click', () => form.requestSubmit());
+        editFoot.append(cancelBtn, save);
+        editor.append(editHead, editScroll, editFoot);
         document.body.append(editor);
         editor.showModal();
     }
@@ -2147,6 +2351,7 @@ const memoryManagement = (() => {
         const character = db.characters.find(item => item.id === characterId);
         if (!character) return;
         close();
+        ensureMemoryV2Styles();
         const screen = document.getElementById('memory-management-screen');
         const header = element('header', undefined, { className: 'app-header' });
         const title = element('div', undefined, { className: 'title-container' });
@@ -2228,6 +2433,71 @@ const memoryManagement = (() => {
             const style = memoryEngine.styleFor(character);
             const clarityCls = { '清晰': 'uwu-badge-clear', '有印象': 'uwu-badge-impression', '模糊': 'uwu-badge-fuzzy' };
 
+            const lastBatch = memoryBatch.lastAutoBatch ? memoryBatch.lastAutoBatch(character) : null;
+            const lastBatchIds = new Set((lastBatch?.ids || []).filter(id => allEntriesById.has(id)));
+            let batchMode = false;
+            const selectedBatchIds = new Set();
+            const batchBar = element('div', undefined, { className: 'uwu-batch-bar', hidden: true });
+            const batchInfo = element('span', '已选 0 条');
+            const batchActions = element('div', undefined, { className: 'uwu-batch-bar-actions' });
+            const batchSelectAllBtn = element('button', '全选', { type: 'button' });
+            const batchDeleteBtn = element('button', '批量删除', { type: 'button', className: 'danger' });
+            const batchDoneBtn = element('button', '完成', { type: 'button' });
+            batchActions.append(batchSelectAllBtn, batchDeleteBtn, batchDoneBtn);
+            batchBar.append(batchInfo, batchActions);
+
+            const batchToggleBtn = element('button', '批量管理', { type: 'button', className: 'uwu-batch-toggle-btn' });
+            const syncBatchBar = (visibleIds = []) => {
+                batchToggleBtn.classList.toggle('active', batchMode);
+                batchToggleBtn.textContent = batchMode ? '退出批量' : '批量管理';
+                batchBar.hidden = !batchMode;
+                batchInfo.textContent = `已选 ${selectedBatchIds.size} 条`;
+                batchDeleteBtn.disabled = selectedBatchIds.size === 0;
+                batchDeleteBtn.textContent = selectedBatchIds.size ? `批量删除 (${selectedBatchIds.size})` : '批量删除';
+                const allSelected = visibleIds.length > 0 && visibleIds.every(id => selectedBatchIds.has(id));
+                batchSelectAllBtn.textContent = allSelected ? '取消全选' : '全选';
+            };
+
+            let lastVisibleIds = [];
+            batchToggleBtn.addEventListener('click', () => {
+                batchMode = !batchMode;
+                if (!batchMode) selectedBatchIds.clear();
+                redraw(false);
+            });
+            batchDoneBtn.addEventListener('click', () => {
+                batchMode = false;
+                selectedBatchIds.clear();
+                redraw(false);
+            });
+            batchSelectAllBtn.addEventListener('click', () => {
+                const allSelected = lastVisibleIds.length > 0 && lastVisibleIds.every(id => selectedBatchIds.has(id));
+                if (allSelected) lastVisibleIds.forEach(id => selectedBatchIds.delete(id));
+                else lastVisibleIds.forEach(id => selectedBatchIds.add(id));
+                redraw(false);
+            });
+            batchDeleteBtn.addEventListener('click', async () => {
+                const ids = [...selectedBatchIds];
+                if (!ids.length) return;
+                const ok = await confirmMemoryAction({
+                    title: `删除选中的 ${ids.length} 条记忆？`,
+                    desc: '仅删除这些记忆条目，不会影响聊天记录或角色卡。此操作不可撤销。',
+                    confirmText: `确认删除 (${ids.length})`,
+                    danger: true
+                });
+                if (!ok) return;
+                batchDeleteBtn.disabled = true;
+                try {
+                    for (const id of ids) await memoryRepository.delete(characterId, id);
+                    selectedBatchIds.clear();
+                    batchMode = false;
+                    status.textContent = `已批量删除 ${ids.length} 条记忆。`;
+                    refresh();
+                } catch (err) {
+                    onError(err);
+                    batchDeleteBtn.disabled = false;
+                }
+            });
+
             let pageLimit = 30;
             const redraw = (resetPage = true) => {
                 if (resetPage) pageLimit = 30;
@@ -2256,15 +2526,29 @@ const memoryManagement = (() => {
 
                 list.replaceChildren();
                 const paged = visible.slice(0, pageLimit);
+                lastVisibleIds = paged.map(e => e.id);
+                syncBatchBar(lastVisibleIds);
                 for (const entry of paged) {
-                    const card = element('article', undefined, { className: 'kkt-group uwu-memory-card' });
+                    const isChecked = batchMode && selectedBatchIds.has(entry.id);
+                    const card = element('article', undefined, { className: `kkt-group uwu-memory-card${isChecked ? ' is-batch-selected' : ''}` });
                     const match = thumbnails.get(entry.id);
                     const head = element('div', undefined, { className: 'uwu-memory-card-head' });
+                    if (batchMode) {
+                        const cb = element('input', undefined, { type: 'checkbox', className: 'uwu-batch-cb', checked: isChecked });
+                        cb.addEventListener('change', () => {
+                            if (cb.checked) selectedBatchIds.add(entry.id);
+                            else selectedBatchIds.delete(entry.id);
+                            card.classList.toggle('is-batch-selected', cb.checked);
+                            syncBatchBar(lastVisibleIds);
+                        });
+                        head.append(cb);
+                    }
                     head.append(element('strong', entry.title, { className: 'uwu-memory-card-title' }));
                     if (match) head.append(element('img', undefined, { src: match.url, alt: match.fileName, width: 52, height: 52 }));
                     card.append(head);
 
                     const badges = element('div', undefined, { className: 'uwu-memory-badges' });
+                    if (lastBatchIds.has(entry.id)) badges.append(element('span', '新入库', { className: 'uwu-badge uwu-badge-new' }));
                     if (codes) {
                         badges.append(element('span', '暗号与梗', { className: 'uwu-badge uwu-badge-code' }));
                         badges.append(element('span', entry.enabled ? '已启用' : '已停用', { className: `uwu-badge ${entry.enabled ? 'uwu-badge-clear' : 'uwu-badge-fuzzy'}` }));
@@ -2325,11 +2609,17 @@ const memoryManagement = (() => {
                         }
                         await memoryRepository.update(characterId, entry.id, { enabled: !entry.enabled }).then(refresh, onError);
                     }));
-                    footer.append(button('删除', async () => {
-                        if (confirm(`删除「${entry.title}」？此操作不可撤销。`)) {
-                            await memoryRepository.delete(characterId, entry.id).then(refresh, onError);
-                        }
-                    }));
+                    const delBtn = button('删除', async () => {
+                        const ok = await confirmMemoryAction({
+                            title: `删除「${entry.title}」？`,
+                            desc: '仅删除这一条长期记忆，不影响聊天记录和角色卡。',
+                            confirmText: '确认删除',
+                            danger: true
+                        });
+                        if (ok) await memoryRepository.delete(characterId, entry.id).then(refresh, onError);
+                    });
+                    delBtn.className = 'uwu-btn-danger';
+                    footer.append(delBtn);
                     card.append(footer);
                     if (entry.sourceMessageIds?.length) card.append(sourceDetails(entry.sourceMessageIds, entry.archiveId));
                     list.append(card);
@@ -2409,12 +2699,44 @@ const memoryManagement = (() => {
             archives.addEventListener('change', redraw);
 
             const toolbar = element('div', undefined, { className: 'uwu-memory-toolbar' });
-            if (!codes) toolbar.append(clarityFilter, sortSelect, types, archives);
-            else toolbar.append(archives);
+            if (!codes) toolbar.append(clarityFilter, sortSelect, types, archives, batchToggleBtn);
+            else toolbar.append(archives, batchToggleBtn);
 
             pane.append(overview);
+            if (lastBatchIds.size > 0) {
+                const undoBanner = element('div', undefined, { className: 'uwu-memory-undo-banner' });
+                const undoText = element('span', `最近整理已直接入库 ${lastBatchIds.size} 条记忆（可随时编辑或删除）`);
+                const undoBtn = element('button', '撤销本次', { type: 'button', className: 'uwu-memory-undo-btn' });
+                undoBtn.addEventListener('click', async () => {
+                    const ok = await confirmMemoryAction({
+                        title: `撤销本次入库的 ${lastBatchIds.size} 条记忆？`,
+                        desc: '将移除最近一次自动/手动整理新增的条目，不影响更早的记忆。',
+                        confirmText: '确认撤销',
+                        danger: true
+                    });
+                    if (!ok) return;
+                    undoBtn.disabled = true;
+                    try {
+                        const res = await memoryBatch.undoLastBatch(character, lastBatch);
+                        const msg = res.failed > 0
+                            ? `已撤销 ${res.removed} 条记忆，但有 ${res.failed} 条删除失败${res.error ? `（${res.error}）` : ''}，可再次点击「撤销本次」重试。`
+                            : `已撤销本次入库的 ${res.removed} 条记忆。`;
+                        await lists(selectedTab === 'codes');
+                        status.textContent = msg;
+                        if (typeof showToast === 'function') showToast(msg);
+                    } catch (err) {
+                        const errMsg = err?.message || String(err || '撤销失败');
+                        await lists(selectedTab === 'codes');
+                        status.textContent = errMsg;
+                        if (typeof showToast === 'function') showToast(errMsg);
+                        undoBtn.disabled = false;
+                    }
+                });
+                undoBanner.append(undoText, undoBtn);
+                pane.append(undoBanner);
+            }
             if (!codes) pane.append(categoryTabs);
-            pane.append(guideBox, actionBar, search, toolbar, list);
+            pane.append(guideBox, actionBar, search, toolbar, list, batchBar);
             redraw();
         }
 
@@ -2476,7 +2798,14 @@ const memoryManagement = (() => {
                     const result = await memoryBatch.generate(character, undefined, false, range(), references.selected(), focusSelect.value);
                     if (!panel.open || !isOpen()) return;
                     panel.close();
-                    if (result?.candidates.length) reviewBatch(result);
+                    if (result?.directCommitted) {
+                        if (result.created || result.merged) {
+                            status.textContent = `已直接入库 ${result.created} 条新记忆${result.merged ? `，合并更新 ${result.merged} 条` : ''}，可在列表中随时编辑、删除或撤销。`;
+                            refresh();
+                        } else {
+                            status.textContent = `这批聊天未提取到新条目（模型返回：${String(result.rawPreview || '[]').slice(0, 80)}）`;
+                        }
+                    } else if (result?.candidates?.length) reviewBatch(result);
                     else status.textContent = result ? `这批聊天未提取到新条目（模型返回：${String(result.rawPreview || '[]').slice(0, 80)}）` : '没有待整理的文本，或整理已在进行';
                 } catch (error) {
                     progress.textContent = error.message;
@@ -3474,11 +3803,12 @@ ${sharedRules}
             || Date.now() < (nextAutoAttempt.get(character.id) ?? 0))) return null;
         const { messages, available, cursor } = selectMessages(character, range);
         if (!messages.length || (automatic && !available)) return null;
-        const independent = db.apiSettings?.memoryOrganizer;
-        const apiConfig = independent?.enabled ? independent : fallbackApi;
+        const sec = db.apiSettings?.secondary;
+        const useSecondary = Boolean(sec?.enabled && sec?.routes?.memoryOrganizer);
+        const apiConfig = useSecondary ? sec : fallbackApi;
         if (!apiConfig?.url || !apiConfig.key || !apiConfig.model || BLOCKED_API_DOMAINS.some(domain => apiConfig.url.includes(domain))) {
             if (automatic) return null;
-            throw new Error(independent?.enabled ? '请在 API 设置中补全长期记忆整理独立 API' : unavailable);
+            throw new Error(useSecondary ? '请在「API 设置 → 副 API」中补全地址、密钥和模型' : unavailable);
         }
         current.add(character.id);
         const archiveId = getActiveArchive(character).id;
@@ -3502,16 +3832,58 @@ ${sharedRules}
                 .map(candidate => ({ ...candidate, archiveId }));
             if (!db.characters.includes(character) || character.activeArchiveId !== archiveId) return null;
             const previous = character[batchKey];
-            character[batchKey] = candidates.length
-                ? { ...stateFor(character), pending: { candidates, ...cursor } }
-                : cursor;
-            try {
-                await saveData();
-            } catch (error) {
-                character[batchKey] = previous;
-                throw error;
+            if (!candidates.length) {
+                character[batchKey] = { ...cursor, lastAutoBatch: stateFor(character).lastAutoBatch || null };
+                try {
+                    await saveData();
+                } catch (error) {
+                    character[batchKey] = previous;
+                    throw error;
+                }
+                return { candidates: [], created: 0, merged: 0, createdIds: [], directCommitted: true, rawPreview: String(raw || '').trim().slice(0, 120) };
             }
-            return pending(character) ?? { candidates: [], rawPreview: String(raw || '').trim().slice(0, 120) };
+            const keyFor = entry => JSON.stringify([entry.archiveId ?? null, entry.kind, normalize(entry.title)]);
+            const directResult = await dexieDB.transaction('rw', dexieDB.tables, async () => {
+                const entries = await memoryRepository.list(character.id);
+                if (character.activeArchiveId !== archiveId) return null;
+                const byTitle = new Map(entries.map(entry => [keyFor(entry), entry]));
+                let created = 0;
+                let merged = 0;
+                const createdIds = [];
+                for (const original of candidates) {
+                    if (!original.title || !original.summary || original.title.length > 100 || original.summary.length > 450) continue;
+                    const key = keyFor(original);
+                    const existing = byTitle.get(key);
+                    const related = new Set((original.keywords || []).map(normalize));
+                    const linkedEntryIds = entries.filter(entry => memoryRepository.inArchive(entry, original.archiveId)
+                        && entry.kind !== 'code' && entry.id !== existing?.id
+                        && (entry.keywords || []).some(word => related.has(normalize(word)))).slice(0, 5).map(entry => entry.id);
+                    if (existing) {
+                        const updated = await memoryRepository.update(character.id, existing.id, {
+                            ...(original.recallClass && { recallClass: original.recallClass }),
+                            keywords: [...new Set([...(existing.keywords || []), ...(original.keywords || [])])],
+                            sourceMessageIds: [...new Set([...(existing.sourceMessageIds || []), ...(original.sourceMessageIds || [])])],
+                            linkedEntryIds: [...new Set([...(existing.linkedEntryIds || []), ...linkedEntryIds])]
+                        });
+                        byTitle.set(key, updated);
+                        merged++;
+                    } else {
+                        const entry = await memoryRepository.create(character.id, { ...original, linkedEntryIds });
+                        entries.push(entry);
+                        byTitle.set(key, entry);
+                        createdIds.push(entry.id);
+                        created++;
+                    }
+                }
+                character[batchKey] = {
+                    endMessageId: cursor.endMessageId,
+                    endTimestamp: cursor.endTimestamp,
+                    lastAutoBatch: createdIds.length ? { batchId: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, ids: createdIds, at: Date.now(), created, merged } : (stateFor(character).lastAutoBatch || null)
+                };
+                await saveData();
+                return { candidates, created, merged, createdIds, directCommitted: true };
+            });
+            return directResult ?? { candidates: [], created: 0, merged: 0, createdIds: [], directCommitted: true };
         } finally {
             current.delete(character.id);
         }
@@ -3589,5 +3961,49 @@ ${sharedRules}
         }
     }
 
-    return { stylePromptLimit, cleanStylePrompt, pending, generate, confirm: confirmBatch, selectMessages, messageText, referenceFor, referenceTokens, fitReferences, maxReferenceTokens };
+    const lastAutoBatch = character => stateFor(character).lastAutoBatch || null;
+    function isSameBatch(a, b) {
+        if (!a || !b) return false;
+        if (a.batchId || b.batchId) return a.batchId === b.batchId;
+        if (a.at !== b.at) return false;
+        const aIds = Array.isArray(a.ids) ? a.ids : [];
+        const bIds = Array.isArray(b.ids) ? b.ids : [];
+        return aIds.length === bIds.length && aIds.every((id, idx) => id === bIds[idx]);
+    }
+    async function undoLastBatch(character, expectedBatch = null) {
+        const batch = lastAutoBatch(character);
+        if (!batch || !Array.isArray(batch.ids) || !batch.ids.length) {
+            throw new Error('当前没有可撤销的整理批次');
+        }
+        if (expectedBatch && !isSameBatch(batch, expectedBatch)) {
+            throw new Error('后台已完成新一轮记忆整理，已中止撤销以防误删新记忆，请查看最新列表后再操作');
+        }
+        const ids = batch.ids.slice();
+        let removed = 0;
+        const failedIds = [];
+        const errors = [];
+        for (const id of ids) {
+            try {
+                await memoryRepository.delete(character.id, id);
+                removed++;
+            } catch (err) {
+                failedIds.push(id);
+                errors.push(err?.message || String(err || '删除失败'));
+            }
+        }
+        const st = stateFor(character);
+        const latestBatch = st.lastAutoBatch;
+        // 仅当当前批次仍为本次目标批次时才更新 lastAutoBatch；若有部分删除失败，保留失败项供重试
+        if (isSameBatch(latestBatch, batch)) {
+            character[batchKey] = {
+                endMessageId: st.endMessageId,
+                endTimestamp: st.endTimestamp,
+                lastAutoBatch: failedIds.length ? { ...batch, ids: failedIds } : null
+            };
+            await saveData();
+        }
+        return { removed, failed: failedIds.length, failedIds, error: errors[0] || '' };
+    }
+
+    return { stylePromptLimit, cleanStylePrompt, pending, lastAutoBatch, undoLastBatch, generate, confirm: confirmBatch, selectMessages, messageText, referenceFor, referenceTokens, fitReferences, maxReferenceTokens };
 })();

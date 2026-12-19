@@ -78,15 +78,39 @@
         #${ROOM_MODAL_ID} .mr-days-sub { font-size:10.5px; color:#a29993; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
         /* 4. 角色设定页折叠分组美化 */
-        .mouxi-acc-group { margin: 10px 12px; border-radius: 16px; background: #fff; border: 1px solid rgba(45,38,34,0.08); overflow: hidden; }
+        .mouxi-acc-group { margin: 10px 12px; border-radius: 16px; background: #fff; border: 1px solid #e3e7eb; overflow: hidden; }
         .mouxi-acc-head { width: 100%; border: none; background: #fff; padding: 13px 15px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; text-align: left; }
-        .mouxi-acc-title { font-size: 14px; font-weight: 600; color: #272220; }
-        .mouxi-acc-sub { font-size: 11px; color: #9a908a; margin-top: 2px; }
+        .mouxi-acc-title { font-size: 14px; font-weight: 600; color: #2a3032; }
+        .mouxi-acc-sub { font-size: 11px; color: #6c7782; margin-top: 2px; }
         .mouxi-acc-arrow { font-size: 12px; color: #9a908a; transition: transform 0.2s; }
         .mouxi-acc-group.open .mouxi-acc-arrow { transform: rotate(180deg); }
         .mouxi-acc-body { display: none; border-top: 1px solid rgba(45,38,34,0.06); padding: 4px 0 8px; }
         .mouxi-acc-group.open .mouxi-acc-body { display: block; }
         .mouxi-acc-body .kkt-group { margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+
+        /* 5. API 设置页 3-Tab 分段整理（保留原 #f5f7f9 浅灰冷色底、白卡片、#cee4f1 保存按钮与全部表单 ID） */
+        #api-settings-screen .mouxi-api-tabs {
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+            background: #e9edf1; padding: 4px; border-radius: 12px;
+            margin: 0 0 12px 0; position: sticky; top: 0; z-index: 12;
+        }
+        #api-settings-screen .mouxi-api-tab {
+            border: none; background: transparent; color: #59636e;
+            font-size: 13px; font-weight: 500; padding: 8px 4px;
+            border-radius: 9px; cursor: pointer; transition: all 0.16s ease;
+            white-space: nowrap;
+        }
+        #api-settings-screen .mouxi-api-tab.active {
+            background: #ffffff; color: #2a3032; font-weight: 600;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+        }
+        #api-settings-screen .mouxi-api-hidden { display: none !important; }
+        #api-settings-screen #api-memory-settings.mouxi-legacy-hidden { display: none !important; }
+        #api-settings-screen .mouxi-sec-hint {
+            margin: 0 0 10px 0; padding: 8px 12px; border-radius: 10px;
+            background: #edf5fa; border: 1px solid #d4e5f0;
+            color: #355264; font-size: 12px; line-height: 1.45;
+        }
         `;
         document.head.appendChild(style);
     }
@@ -427,6 +451,77 @@
         });
     }
 
+    // === 5. 主页「API 设置」页原地 3-Tab 分组（零改动表单 ID 与已填内容，统一副 API 勾选） ===
+    function organizeApiSettings() {
+        const screen = document.getElementById('api-settings-screen');
+        const form = document.getElementById('api-form');
+        if (!screen || !form) return;
+
+        // 隐藏旧版重复的「长期记忆 API」折叠卡（DOM 节点保留防旧逻辑报错，已统一合并至副 API 勾选）
+        const legacyMemFold = document.getElementById('api-memory-settings');
+        if (legacyMemFold) legacyMemFold.classList.add('mouxi-legacy-hidden');
+
+        if (screen.dataset.mouxiApiOrganized === '1') return;
+        screen.dataset.mouxiApiOrganized = '1';
+
+        const tabMap = {
+            api: [
+                form.querySelector('.api-primary-card'),
+                document.getElementById('api-secondary-settings')
+            ],
+            chat: [
+                document.getElementById('api-chat-settings'),
+                document.getElementById('api-reply-settings'),
+                document.getElementById('api-theater-settings')
+            ],
+            diag: [
+                document.getElementById('api-voice-settings'),
+                document.getElementById('mouxi-request-diagnostics'),
+                document.getElementById('mouxi-performance')
+            ]
+        };
+
+        const bar = document.createElement('div');
+        bar.className = 'mouxi-api-tabs';
+        bar.setAttribute('role', 'tablist');
+        bar.innerHTML = `
+            <button type="button" class="mouxi-api-tab active" data-api-tab="api" role="tab" aria-selected="true">主 / 副 API</button>
+            <button type="button" class="mouxi-api-tab" data-api-tab="chat" role="tab" aria-selected="false">聊天与风格</button>
+            <button type="button" class="mouxi-api-tab" data-api-tab="diag" role="tab" aria-selected="false">语音与诊断</button>
+        `;
+        form.insertBefore(bar, form.firstChild);
+
+        // 在副 API 折叠卡内补一句清晰提示
+        const secFold = document.getElementById('api-secondary-settings');
+        if (secFold) {
+            const sub = secFold.querySelector('.api-fold-description');
+            if (sub) sub.textContent = '统一接管长期记忆、小剧场、通话、日记、查手机等辅助功能';
+            // 若用户已启用副 API，默认展开方便勾选
+            const secCb = document.getElementById('secondary-api-enabled');
+            if (secCb && secCb.checked) secFold.open = true;
+        }
+
+        const switchTab = (key) => {
+            bar.querySelectorAll('.mouxi-api-tab').forEach(btn => {
+                const active = btn.dataset.apiTab === key;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-selected', String(active));
+            });
+            Object.entries(tabMap).forEach(([tabKey, nodes]) => {
+                nodes.forEach(node => {
+                    if (!node) return;
+                    node.classList.toggle('mouxi-api-hidden', tabKey !== key);
+                });
+            });
+        };
+
+        bar.querySelectorAll('.mouxi-api-tab').forEach(btn => {
+            btn.addEventListener('click', () => switchTab(btn.dataset.apiTab));
+        });
+
+        switchTab('api');
+    }
+
     function hookAppLifecycle() {
         if (typeof window.openChatRoom === 'function' && !window.openChatRoom.__mouxiUiWrapped) {
             const origOpen = window.openChatRoom;
@@ -459,13 +554,14 @@
             hookAppLifecycle();
             bindHeaderTitleTrigger();
             organizePlusPanel();
+            organizeApiSettings();
         };
         run();
         setTimeout(run, 900);
         setTimeout(run, 2500);
     }
 
-    window.MouxiUiOrganizer = { openSpace, closeSpace, organizePlusPanel, organizeChatSettings };
+    window.MouxiUiOrganizer = { openSpace, closeSpace, organizePlusPanel, organizeChatSettings, organizeApiSettings };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();

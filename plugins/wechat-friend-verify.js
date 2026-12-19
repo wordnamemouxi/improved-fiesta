@@ -1982,47 +1982,51 @@
         const main = screen.querySelector('.content') || screen.querySelector('.community-content');
         if (!main) return;
         main.className = 'content mwx-discover-list';
+        const discIcon = (svgPath) => `<span style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin-right:10px;color:#2a3032;flex:none;" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgPath}</svg></span>`;
         main.innerHTML = `
             <div class="mwx-disc-group">
                 <button class="mwx-cell" data-disc="moments">
-                    <span>朋友圈</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 6.36 2.64L12 12V3z"/><path d="M12 12l6.36 6.36"/><path d="M12 12l-6.36 6.36"/>')}朋友圈</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
             </div>
             <div class="mwx-disc-group">
                 <button class="mwx-cell" data-disc="theater">
-                    <div>
-                        <div>小剧场</div>
-                        <div class="mwx-cell-sub">浏览各角色已生成的小剧场（生成仍在角色页）</div>
+                    <div style="display:flex;align-items:center;">
+                        ${discIcon('<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>')}
+                        <div>
+                            <div>小剧场</div>
+                            <div class="mwx-cell-sub">浏览各角色已生成的小剧场（生成仍在角色页）</div>
+                        </div>
                     </div>
                     <span class="mwx-cell-right">›</span>
                 </button>
                 <button class="mwx-cell" data-disc="music">
-                    <span>一起听歌</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>')}一起听歌</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
                 <button class="mwx-cell" data-disc="ourdays">
-                    <span>Our Days 纪念日</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M12 14.5l.9-.9a1.5 1.5 0 0 1 2.1 2.1L12 18.7l-3-3a1.5 1.5 0 0 1 2.1-2.1l.9.9z"/>')}Our Days 纪念日</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
             </div>
             <div class="mwx-disc-group">
                 <button class="mwx-cell" data-disc="schedule">
-                    <span>智慧预约</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>')}智慧预约</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
                 <button class="mwx-cell" data-disc="cycle">
-                    <span>经期记录</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>')}经期记录</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
                 <button class="mwx-cell" data-disc="food">
-                    <span>今天吃什么</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>')}今天吃什么</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
             </div>
             <div class="mwx-disc-group">
                 <button class="mwx-cell" data-disc="wallet">
-                    <span>钱包与账单</span>
+                    <span style="display:inline-flex;align-items:center;">${discIcon('<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>')}钱包与账单</span>
                     <span class="mwx-cell-right">›</span>
                 </button>
             </div>`;

@@ -424,6 +424,10 @@
         throw new Error('无法解析 MCP 返回内容：' + trimmed.slice(0, 120));
     }
 
+    // 配置变更时淘汰旧请求，不把凭据复制到调用记录里。
+    const configVersions = new WeakMap();
+    const versionOf = server => configVersions.get(server) || 0;
+
     async function jsonRpcCall(server, method, params, isNotification = false) {
         if (!server || !server.url) {
             throw new Error('MCP 服务地址为空');
@@ -441,6 +445,7 @@
         if (server.authType === 'bearer' && server.token) {
             headers['Authorization'] = `Bearer ${server.token.trim()}`;
         }
+        const requestVersion = versionOf(server);
         const requestUrl = String(server.url || '').trim();
         if (server.protocolSessionId && server.protocolSessionUrl === requestUrl) {
             headers['Mcp-Session-Id'] = server.protocolSessionId;
@@ -450,6 +455,9 @@
         // 若请求在途期间用户修改了服务地址，绝不把旧服务器的 sessionId 写入新地址，也丢弃旧响应
         if (String(server.url || '').trim() !== requestUrl) {
             throw new Error('请求期间服务地址已变更，已放弃旧服务器响应');
+        }
+        if (versionOf(server) !== requestVersion) {
+            throw new Error('MCP 配置已变更，已丢弃旧连接的响应');
         }
         const newSessionId = resp.headers['mcp-session-id'];
         if (newSessionId && (newSessionId !== server.protocolSessionId || server.protocolSessionUrl !== requestUrl)) {
@@ -507,12 +515,13 @@
         if (!server) return;
         busyServerIds[serverId] = true;
         renderModal();
+        const syncVersion = versionOf(server);
         const syncUrl = String(server.url || '').trim();
         try {
             server.protocolSessionId = '';
             server.protocolSessionUrl = '';
             await ensureInitialized(server);
-            if (String(server.url || '').trim() !== syncUrl) {
+            if (versionOf(server) !== syncVersion || String(server.url || '').trim() !== syncUrl) {
                 throw new Error('连接期间服务地址已变更，已中止本次同步');
             }
 
@@ -521,7 +530,7 @@
             for (let page = 0; page < 5; page++) {
                 const params = cursor ? { cursor } : {};
                 const res = await jsonRpcCall(server, 'tools/list', params);
-                if (String(server.url || '').trim() !== syncUrl) {
+                if (versionOf(server) !== syncVersion || String(server.url || '').trim() !== syncUrl) {
                     throw new Error('同步期间服务地址已变更，已放弃旧服务器工具列表');
                 }
                 const batch = Array.isArray(res?.tools) ? res.tools : [];
@@ -735,6 +744,19 @@
         return matches;
     }
 
+    function isStandaloneBareMcpCall(obj) {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        const keys = Object.keys(obj);
+        if (!keys.length || keys.length > 3) return false;
+        if (!keys.every(k => k === 'server' || k === 'tool' || k === 'arguments')) return false;
+        if (typeof obj.server !== 'string' || !obj.server.trim()) return false;
+        if (typeof obj.tool !== 'string' || !obj.tool.trim()) return false;
+        if (obj.arguments !== undefined && (typeof obj.arguments !== 'object' || obj.arguments === null || Array.isArray(obj.arguments))) {
+            return false;
+        }
+        return true;
+    }
+
     function extractAiToolCall(text, mcpRound, chat) {
         // 严格校验总开关与角色授权：关闭或未授权时直接忽略，不进入执行链路
         if (!state.enabled) return null;
@@ -749,13 +771,31 @@
         const maxCalls = clampInt(state.maxCallsPerTurn, 1, 3, 2);
         if (callsMade >= maxCalls) return null;
 
-        // 仅当整条回复（去除首尾空白及可选 <think>...</think> 思考段后）严格为单个独立 [MCP_CALL:{...}] 标签时才触发执行，
-        // 避免 AI 在普通聊天正文、代码块或举例说明里提及格式时误触发真实调用
-        const cleanedText = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-        if (!cleanedText.startsWith('[MCP_CALL:') || cleanedText.includes('```')) return null;
+        // 仅当整条回复（去除首尾空白及可选 <think>...</think> 思考段后）严格为：
+        // (a) 单个完整闭合的 [MCP_CALL:{...}] 标签，或
+        // (b) 单个独立裸 MCP 调用 JSON（仅含 server/tool/arguments 键，兼容部分模型漏写 [MCP_CALL:...] 外壳的情况）
+        // 绝不从普通正文、代码块或截断的 [MCP_CALL:{... 标签中触发执行
+        const cleanedText = String(text || '').replace(/^\s*<think>[\s\S]*?<\/think>/i, '').trim();
+        if (!cleanedText || cleanedText.includes('```')) return null;
 
-        const tags = findBalancedMcpTags(cleanedText);
-        if (tags.length !== 1 || tags[0].start !== 0 || tags[0].end !== cleanedText.length) {
+        let tags = [];
+        if (cleanedText.startsWith('[MCP_CALL:')) {
+            tags = findBalancedMcpTags(cleanedText);
+            if (tags.length !== 1 || tags[0].start !== 0 || tags[0].end !== cleanedText.length) {
+                return null;
+            }
+        } else if (cleanedText.startsWith('{') && cleanedText.endsWith('}')) {
+            try {
+                const candidate = JSON.parse(cleanedText);
+                if (isStandaloneBareMcpCall(candidate)) {
+                    tags = [{ start: 0, end: cleanedText.length, jsonStr: cleanedText }];
+                } else {
+                    return null;
+                }
+            } catch {
+                return null;
+            }
+        } else {
             return null;
         }
 
@@ -837,6 +877,7 @@
                 }
                 return {
                     blocked: false,
+                    configVersion: versionOf(server),
                     server,
                     tool,
                     arguments: args
@@ -971,6 +1012,9 @@
             const srv = state.servers.find(s => s.id === callReq.server?.id && s.enabled);
             if (!srv) {
                 return { ok: false, fatal: false, reason: 'MCP 服务已被关闭或删除，已中止调用' };
+            }
+            if (srv !== callReq.server || versionOf(srv) !== (callReq.configVersion ?? 0)) {
+                return { ok: false, fatal: false, reason: 'MCP 配置已变更，请重新发起调用' };
             }
             if (srv.syncedUrl && srv.syncedUrl !== srv.url) {
                 srv.protocolSessionId = ''; srv.protocolSessionUrl = '';
@@ -1112,15 +1156,23 @@
 
     function normalizeReply(text) {
         const str = String(text || '');
-        const cleaned = str.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-        // 仅当整条回复是独立工具调用标签（未执行被拦或耗尽次数时残留）才剥离；
+        const cleaned = str.replace(/^\s*<think>[\s\S]*?<\/think>/i, '').trim();
+        // 仅当整条回复是独立工具调用标签或独立裸 MCP JSON（未执行被拦或耗尽次数时残留）才剥离；
         // 普通聊天正文、代码块或举例说明中的格式示例原样保留，不误删
-        if (!cleaned.startsWith('[MCP_CALL:') || cleaned.includes('```')) {
+        if (!cleaned || cleaned.includes('```')) {
             return str;
         }
-        const tags = findBalancedMcpTags(cleaned);
-        if (tags.length === 1 && tags[0].start === 0 && tags[0].end === cleaned.length) {
-            return '';
+        if (cleaned.startsWith('[MCP_CALL:')) {
+            const tags = findBalancedMcpTags(cleaned);
+            if (tags.length === 1 && tags[0].start === 0 && tags[0].end === cleaned.length) {
+                return '';
+            }
+        } else if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+            try {
+                if (isStandaloneBareMcpCall(JSON.parse(cleaned))) {
+                    return '';
+                }
+            } catch {}
         }
         return str;
     }
@@ -1658,6 +1710,10 @@
 
                 if (isEdit) {
                     const urlChanged = String(editingServer.url || '').trim() !== url;
+                    const authChanged = editingServer.authType !== authType
+                        || String(editingServer.token || '') !== token
+                        || String(editingServer.customHeaders || '') !== customHeaders;
+                    if (urlChanged || authChanged) configVersions.set(editingServer, versionOf(editingServer) + 1);
                     editingServer.name = name;
                     editingServer.url = url;
                     editingServer.authType = authType;
@@ -1671,6 +1727,10 @@
                         editingServer.tools = [];
                         editingServer.lastCheckedAt = null;
                         editingServer.lastStatus = '服务地址已变更，请重新测试连接并拉取工具';
+                    } else if (authChanged) {
+                        // 鉴权/请求头变更时重置会话，避免继续复用未鉴权旧会话
+                        editingServer.protocolSessionId = '';
+                        editingServer.protocolSessionUrl = '';
                     }
                 } else {
                     const created = normalizeServer({
@@ -2063,7 +2123,7 @@
     }
 
     window.MouxiMcpHub = {
-        version: '20261219-01',
+        version: '20261219-06',
         open,
         close,
         prepareChatContext,

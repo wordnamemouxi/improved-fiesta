@@ -757,6 +757,55 @@
         return true;
     }
 
+    function extractStandaloneMcpJson(text) {
+        // 仅当整条回复（去除 [incipere] 及 <thinking>/<think>/<thought>/<reasoning> 思维链块后）严格为单个独立调用时才提取：
+        // (a) 标准闭合的 [MCP_CALL:{...}] 标签；
+        // (b) 漏掉左括号的 MCP_CALL:{...}] 或 MCP_CALL:{...}；
+        // (c) 裸 MCP 调用 JSON（{...} 或 {...}]，且严格仅含 server/tool/arguments 键）。
+        // 绝不从普通正文、代码块或截断的 [MCP_CALL:{...（缺闭合 ]）中触发执行。
+        let cleaned = String(text || '').trim();
+        // 只跳过完整的前导标记，保留正文和参数中的同名文本。
+        while (cleaned) {
+            const prefix = /^(?:\[incipere\]|<(thinking|think|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>)/i.exec(cleaned);
+            if (!prefix) break;
+            cleaned = cleaned.slice(prefix[0].length).trimStart();
+        }
+        if (!cleaned || cleaned.includes('```')) return null;
+
+        if (cleaned.startsWith('[MCP_CALL:')) {
+            const tags = findBalancedMcpTags(cleaned);
+            if (tags.length === 1 && tags[0].start === 0 && tags[0].end === cleaned.length) {
+                return tags[0].jsonStr;
+            }
+            return null;
+        }
+
+        let candidateJson = '';
+        if (/^MCP_CALL\s*[:：]/.test(cleaned)) {
+            candidateJson = cleaned.replace(/^MCP_CALL\s*[:：]/, '').trim();
+            if (candidateJson.endsWith(']')) {
+                candidateJson = candidateJson.slice(0, -1).trim();
+            }
+        } else if (cleaned.startsWith('{')) {
+            candidateJson = cleaned;
+            if (candidateJson.endsWith(']')) {
+                candidateJson = candidateJson.slice(0, -1).trim();
+            }
+        } else {
+            return null;
+        }
+
+        if (!candidateJson.startsWith('{') || !candidateJson.endsWith('}')) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(candidateJson);
+            return isStandaloneBareMcpCall(parsed) ? candidateJson : null;
+        } catch {
+            return null;
+        }
+    }
+
     function extractAiToolCall(text, mcpRound, chat) {
         // 严格校验总开关与角色授权：关闭或未授权时直接忽略，不进入执行链路
         if (!state.enabled) return null;
@@ -771,33 +820,9 @@
         const maxCalls = clampInt(state.maxCallsPerTurn, 1, 3, 2);
         if (callsMade >= maxCalls) return null;
 
-        // 仅当整条回复（去除首尾空白及可选 <think>...</think> 思考段后）严格为：
-        // (a) 单个完整闭合的 [MCP_CALL:{...}] 标签，或
-        // (b) 单个独立裸 MCP 调用 JSON（仅含 server/tool/arguments 键，兼容部分模型漏写 [MCP_CALL:...] 外壳的情况）
-        // 绝不从普通正文、代码块或截断的 [MCP_CALL:{... 标签中触发执行
-        const cleanedText = String(text || '').replace(/^\s*<think>[\s\S]*?<\/think>/i, '').trim();
-        if (!cleanedText || cleanedText.includes('```')) return null;
-
-        let tags = [];
-        if (cleanedText.startsWith('[MCP_CALL:')) {
-            tags = findBalancedMcpTags(cleanedText);
-            if (tags.length !== 1 || tags[0].start !== 0 || tags[0].end !== cleanedText.length) {
-                return null;
-            }
-        } else if (cleanedText.startsWith('{') && cleanedText.endsWith('}')) {
-            try {
-                const candidate = JSON.parse(cleanedText);
-                if (isStandaloneBareMcpCall(candidate)) {
-                    tags = [{ start: 0, end: cleanedText.length, jsonStr: cleanedText }];
-                } else {
-                    return null;
-                }
-            } catch {
-                return null;
-            }
-        } else {
-            return null;
-        }
+        const standaloneJson = extractStandaloneMcpJson(text);
+        if (!standaloneJson) return null;
+        const tags = [{ start: 0, end: standaloneJson.length, jsonStr: standaloneJson }];
 
         for (const tag of tags) {
             try {
@@ -1156,23 +1181,10 @@
 
     function normalizeReply(text) {
         const str = String(text || '');
-        const cleaned = str.replace(/^\s*<think>[\s\S]*?<\/think>/i, '').trim();
-        // 仅当整条回复是独立工具调用标签或独立裸 MCP JSON（未执行被拦或耗尽次数时残留）才剥离；
+        // 仅当整条回复是独立工具调用（标准标签、缺左括号 MCP_CALL:{...}] 或裸 MCP JSON）时才剥离；
         // 普通聊天正文、代码块或举例说明中的格式示例原样保留，不误删
-        if (!cleaned || cleaned.includes('```')) {
-            return str;
-        }
-        if (cleaned.startsWith('[MCP_CALL:')) {
-            const tags = findBalancedMcpTags(cleaned);
-            if (tags.length === 1 && tags[0].start === 0 && tags[0].end === cleaned.length) {
-                return '';
-            }
-        } else if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
-            try {
-                if (isStandaloneBareMcpCall(JSON.parse(cleaned))) {
-                    return '';
-                }
-            } catch {}
+        if (extractStandaloneMcpJson(str)) {
+            return '';
         }
         return str;
     }
@@ -2123,7 +2135,7 @@
     }
 
     window.MouxiMcpHub = {
-        version: '20261219-06',
+        version: '20261219-07',
         open,
         close,
         prepareChatContext,

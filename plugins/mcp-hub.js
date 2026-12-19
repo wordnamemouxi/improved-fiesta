@@ -2,7 +2,7 @@
  * Mouxi MCP Hub Plugin (独立主界面 MCP 工具中心)
  * 支持标准 Streamable HTTP (JSON-RPC 2.0) MCP 服务接入：
  * - 自动优先走 Android 原生 HTTP 桥接 (window.mouxiMcpHttpRequest / window.MouxiAndroid.mcpRequest)，无桥接时降级为 fetch
- * - 工具级权限开关 + 写操作/支付类工具默认关闭 + 执行前弹窗确认
+ * - 服务级与工具级角色权限 + 写操作/支付类工具默认关闭 + 执行前弹窗确认
  * - 角色级授权、单轮调用次数熔断、调用日志
  */
 (() => {
@@ -118,6 +118,10 @@
             syncedUrl: String(obj.syncedUrl || obj.url || '').trim(),
             protocolSessionId: String(obj.protocolSessionId || ''),
             protocolSessionUrl: String(obj.protocolSessionUrl || (obj.protocolSessionId ? (obj.syncedUrl || obj.url || '') : '')).trim(),
+            restrictChars: Boolean(obj.restrictChars),
+            allowedCharIds: Array.isArray(obj.allowedCharIds)
+                ? Array.from(new Set(obj.allowedCharIds.map(String).filter(Boolean)))
+                : [],
             tools: Array.isArray(obj.tools) ? obj.tools.map(normalizeTool) : []
         };
     }
@@ -603,10 +607,19 @@
         return Array.isArray(tool.allowedCharIds) && tool.allowedCharIds.includes(cid);
     }
 
+    function isServerAllowedForChat(server, chat) {
+        if (!isChatAllowed(chat)) return false;
+        if (!server || !server.enabled) return false;
+        if (!server.restrictChars) return true;
+        const cid = String(chat?.id || '');
+        return Boolean(cid && Array.isArray(server.allowedCharIds) && server.allowedCharIds.includes(cid));
+    }
+
     function getEnabledToolsCatalog(chat) {
         const items = [];
         for (const srv of state.servers) {
             if (!srv.enabled || !srv.url) continue;
+            if (chat !== undefined && !isServerAllowedForChat(srv, chat)) continue;
             for (const tool of (srv.tools || [])) {
                 if (!tool.enabled) continue;
                 if (chat !== undefined && !isToolAllowedForChat(tool, chat)) continue;
@@ -932,6 +945,9 @@
                         };
                     }
                 }
+                if (server.restrictChars && (!chat?.id || !Array.isArray(server.allowedCharIds) || !server.allowedCharIds.includes(String(chat.id)))) {
+                    return { blocked: true, serverId: server.id, serverName: server.name, toolName, arguments: args, reason: '该 MCP 服务仅限指定角色使用，当前角色无权调用' };
+                }
                 return {
                     blocked: false,
                     configVersion: versionOf(server),
@@ -1072,6 +1088,9 @@
             }
             if (srv !== callReq.server || versionOf(srv) !== (callReq.configVersion ?? 0)) {
                 return { ok: false, fatal: false, reason: 'MCP 配置已变更，请重新发起调用' };
+            }
+            if (srv.restrictChars && (!charId || !Array.isArray(srv.allowedCharIds) || !srv.allowedCharIds.includes(charId))) {
+                return { ok: false, fatal: false, reason: '该 MCP 服务仅限指定角色使用，当前角色无权调用' };
             }
             if (srv.syncedUrl && srv.syncedUrl !== srv.url) {
                 srv.protocolSessionId = ''; srv.protocolSessionUrl = '';
@@ -1320,7 +1339,7 @@
                 padding: 4px 16px 28px;
             }
             .mx-mcp-card {
-                background: #ffffff;
+                background: #f9fafb;
                 border-radius: 16px;
                 padding: 14px;
                 margin-bottom: 12px;
@@ -1375,7 +1394,7 @@
                 height: 22px;
                 left: 2px;
                 top: 2px;
-                background: #ffffff;
+                background: #f9fafb;
                 border-radius: 50%;
                 box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
                 transition: 0.2s;
@@ -1404,7 +1423,7 @@
                 cursor: pointer;
             }
             .mx-mcp-seg button.active {
-                background: #ffffff;
+                background: #f9fafb;
                 color: #111827;
                 box-shadow: 0 1px 2px rgba(0,0,0,0.08);
             }
@@ -1529,7 +1548,7 @@
                 margin-top: 8px;
                 padding: 8px 10px;
                 border-radius: 10px;
-                background: #ffffff;
+                background: #f9fafb;
                 border: 1px solid rgba(0, 0, 0, 0.06);
             }
             .mx-mcp-tool-chars-title {
@@ -1609,7 +1628,7 @@
             .mx-mcp-log-item {
                 padding: 10px 12px;
                 border-radius: 12px;
-                background: #ffffff;
+                background: #f9fafb;
                 border: 1px solid rgba(0,0,0,0.05);
                 margin-bottom: 8px;
             }
@@ -1649,7 +1668,7 @@
                 max-width: 420px;
                 max-height: 86vh;
                 overflow-y: auto;
-                background: #ffffff;
+                background: #f9fafb;
                 color: #111827;
                 border-radius: 18px;
                 padding: 18px;
@@ -1684,7 +1703,7 @@
                 padding: 9px 10px;
                 font-size: 13px;
                 color: #111827;
-                background: #ffffff;
+                background: #f9fafb;
             }
             .mx-mcp-field textarea {
                 min-height: 64px;
@@ -1901,17 +1920,33 @@
             return html;
         }
 
+        const allChars = (typeof db !== 'undefined' && Array.isArray(db?.characters)) ? db.characters : [];
+
         state.servers.forEach(srv => {
             const tools = srv.tools || [];
             const enabledCount = tools.filter(t => t.enabled).length;
             const isExpanded = Boolean(expandedServers[srv.id]);
             const isBusy = Boolean(busyServerIds[srv.id]);
+            const srvAllowedIds = Array.isArray(srv.allowedCharIds) ? srv.allowedCharIds : [];
+            let srvRestrictBoxHtml = '';
+            if (srv.restrictChars) {
+                const chipsHtml = !allChars.length
+                    ? `<div class="mx-mcp-desc" style="margin:0;">暂无可选角色</div>`
+                    : `<div class="mx-mcp-tool-chars-list">` + allChars.map(c => {
+                        const cid = String(c.id || '');
+                        const cname = c.remarkName || c.name || '未命名角色';
+                        const checked = srvAllowedIds.includes(cid);
+                        const topAuth = state.globalAllowAllChars || state.allowedCharIds.includes(cid);
+                        return `<label class="mx-mcp-char-chip ${checked ? 'checked' : ''} ${topAuth ? '' : 'muted'}"><input type="checkbox" data-act="toggle-server-char" data-id="${escHtml(srv.id)}" data-cid="${escHtml(cid)}" ${checked ? 'checked' : ''}><span>${escHtml(cname)}</span>${topAuth ? '' : '<span class="mx-mcp-char-chip-tag">未开角色授权</span>'}</label>`;
+                    }).join('') + `</div>`;
+                srvRestrictBoxHtml = `<div class="mx-mcp-tool-chars"><div class="mx-mcp-tool-chars-title">选择可使用此 MCP 的角色（需同时在「角色授权」中已开启）：</div>${chipsHtml}</div>`;
+            }
 
             html += `
                 <div class="mx-mcp-card">
                     <div class="mx-mcp-row">
                         <div style="min-width:0;flex:1;">
-                            <div class="mx-mcp-label">${escHtml(srv.name)}</div>
+                            <div class="mx-mcp-label">${escHtml(srv.name)} ${srv.restrictChars ? `<span class="mx-mcp-badge restrict">限 ${srvAllowedIds.length} 个角色</span>` : ''}</div>
                             <div class="mx-mcp-srv-url">${escHtml(srv.url)}</div>
                         </div>
                         <label class="mx-mcp-switch">
@@ -1930,6 +1965,7 @@
                         <button type="button" class="mx-mcp-btn mx-mcp-btn-ghost" data-act="edit-server" data-id="${escHtml(srv.id)}">编辑</button>
                         <button type="button" class="mx-mcp-btn mx-mcp-btn-danger" data-act="delete-server" data-id="${escHtml(srv.id)}">删除</button>
                     </div>
+                    <div style="margin-top:10px;padding-top:10px;border-top:1px dashed rgba(0,0,0,0.08);font-size:12px;color:#4b5563;"><label class="mx-mcp-check-inline"><input type="checkbox" data-act="toggle-server-restrict" data-id="${escHtml(srv.id)}" ${srv.restrictChars ? 'checked' : ''}>仅限指定角色使用此 MCP</label>${srvRestrictBoxHtml}</div>
             `;
 
             if (isExpanded) {
@@ -2241,6 +2277,13 @@
                 srv.enabled = Boolean(input.checked);
                 saveState();
             }
+        } else if (act === 'toggle-server-restrict') {
+            const srv = state.servers.find(s => s.id === input.dataset.id);
+            if (srv) { srv.restrictChars = Boolean(input.checked); if (!Array.isArray(srv.allowedCharIds)) srv.allowedCharIds = []; saveState(); renderModal(); }
+        } else if (act === 'toggle-server-char') {
+            const srv = state.servers.find(s => s.id === input.dataset.id);
+            const cid = String(input.dataset.cid || '');
+            if (srv && cid) { const ids = new Set((srv.allowedCharIds || []).map(String)); if (input.checked) ids.add(cid); else ids.delete(cid); srv.allowedCharIds = Array.from(ids); saveState(); renderModal(); }
         } else if (act === 'toggle-tool') {
             const srv = state.servers.find(s => s.id === input.dataset.id);
             const tool = srv?.tools?.find(t => t.name === input.dataset.tool);

@@ -467,6 +467,23 @@
         }
         .mwx-scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 
+        #chat-category-tabs, .mwx-tags [hidden] { display:none!important }
+        body.dark-mode #${OVERLAY_ID}:has(.mwx-tags) {
+            --mwx-bg-gray:#111; --mwx-bg-white:#191919; --mwx-bg-input:#222;
+            --mwx-text-1:#ededed; --mwx-text-2:#aaa; --mwx-divider:#333;
+        }
+        .mwx-tag-search { padding:8px 12px; }
+        .mwx-tag-search input { background:var(--mwx-bg-white); height:36px; border-radius:6px; }
+        input.mwx-tag-field { background:var(--mwx-bg-white); margin-top:8px; }
+        .mwx-tags .mwx-label { margin:10px 16px 6px; }
+        .mwx-tags .mwx-cell { background:var(--mwx-bg-white); padding:9px 16px; }
+        .mwx-tags .mwx-cell:active { background:var(--mwx-bg-input); }
+        .mwx-tags .mwx-tag-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .mwx-tags [aria-pressed] .mwx-cell-right { font-size:22px; }
+        .mwx-tags [aria-pressed=true] .mwx-cell-right { color:var(--mwx-green); }
+        .mwx-tags .red { margin:12px 0 32px; }
+        .mwx-tags .red .mwx-cell-right { color:inherit; }
+        .mwx-tags { padding-bottom:env(safe-area-inset-bottom); }
         /* Profile */
         .mwx-prof-head {
             background: var(--mwx-bg-white);
@@ -2222,6 +2239,209 @@
         applyChatListFiltersAndTags();
     }
 
+    // Read existing conversation folders and profile tags without migrating on startup.
+    function tagDirectory() {
+        const folders = db.chatFolders || [];
+        const byId = new Map(folders.map(f => [f.id, f.name]));
+        const labels = new Set(byId.values());
+        const entries = [];
+        for (const [group, list] of [[false, db.characters], [true, db.groups]]) {
+            for (const c of list || []) {
+                const tags = new Set(group ? [] : (Array.isArray(c.friendState?.tags) ? c.friendState.tags : []));
+                for (const id of [c.folderId, ...(Array.isArray(c.folderIds) ? c.folderIds : [])]) {
+                    if (byId.has(id)) tags.add(byId.get(id));
+                }
+                for (const name of tags) if (name) labels.add(name);
+                entries.push({c, group, tags, name: getDisplayName(c),
+                    star: !!(c.isPinned || c.friendState?.starred || c.isStarred || c.specialCare)});
+            }
+        }
+        entries.sort((a,b) => a.name.localeCompare(b.name, 'zh-CN'));
+        return {folders, labels, entries};
+    }
+
+    function openContactTags() {
+        activeView = 'tags';
+        const ov = getOverlay();
+        ov.classList.remove('bg-white');
+        ov.classList.add('open');
+        const {entries, labels, folders} = tagDirectory();
+        const all = entries.filter(e => !e.group);
+        let query = '';
+        function page(title, back, action, run) {
+            ov.innerHTML = `<header class="mwx-nav">
+                <button type="button" class="mwx-nav-btn" aria-label="返回" style="font-size:30px">‹</button>
+                <div class="mwx-nav-title"></div>
+                <button type="button" class="mwx-nav-btn" style="color:var(--mwx-green-dark)"></button>
+                </header><div class="mwx-tag-search"><input class="mwx-input" type="search"></div>
+                <div class="mwx-scroll mwx-tags"></div>`;
+            ov.querySelector('.mwx-nav-title').textContent = title;
+            const [left,right] = ov.querySelectorAll('button');
+            left.onclick = back;
+            right.textContent = action || '';
+            right.hidden = !action;
+            right.onclick = run || null;
+            const input = ov.querySelector('input');
+            const body = ov.querySelector('.mwx-scroll');
+            return {input, body, right, left};
+        }
+        function row(box, title, note, click) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'mwx-cell';
+            btn.innerHTML = '<span class="mwx-tag-name"></span><span class="mwx-cell-right"></span>';
+            btn.firstChild.textContent = title;
+            btn.lastChild.textContent = note;
+            btn.onclick = click;
+            box.append(btn);
+            return btn;
+        }
+        function hint(box, text) {
+            const p = document.createElement('div');
+            p.className = 'mwx-label';
+            p.textContent = text;
+            box.append(p);
+            return p;
+        }
+        function member(box, e, toggle) {
+            const btn = row(box, e.name, e.group ? '群聊' : '', toggle || (() => {
+                if (e.group) { closeOverlay(); openChatRoom(e.c.id, 'group'); }
+                else {
+                    openProfile(e.c.id);
+                    const back = ov.querySelector('#mwx-back');
+                    if (back) back.addEventListener('click', openContactTags, {once:true});
+                }
+            }));
+            const img = document.createElement('img');
+            img.className = 'mwx-av sm';
+            img.alt = '';
+            if (getAvatar(e.c)) img.src = getAvatar(e.c);
+            btn.prepend(img);
+            return btn;
+        }
+        function matches(e, key) {
+            return [e.name, e.c.realName, e.c.remarkName].some(s => s && s.toLowerCase().includes(key));
+        }
+        function home() {
+            const {input, body} = page('特别关心与标签', closeOverlay, '新建', () => edit(null));
+            input.placeholder = '搜索标签或联系人';
+            input.value = query;
+            input.oninput = () => {
+                query = input.value;
+                const key = query.trim().toLowerCase();
+                body.replaceChildren();
+                const add = (title, list, editable) => {
+                    if (key && !title.toLowerCase().includes(key) && !list.some(e => matches(e,key))) return;
+                    row(body, title, list.length + '  ›', () => detail(title, list, editable));
+                };
+                if (!key) {
+                    add('全部联系人', all);
+                    add('特别关心', entries.filter(e => e.star));
+                    add('未设置标签', all.filter(e => !e.tags.size));
+                } else {
+                    for (const e of entries.filter(e => matches(e,key))) member(body,e);
+                }
+                const heading = hint(body, '我的标签');
+                for (const name of labels) add(name, entries.filter(e => e.tags.has(name)), true);
+                if (!heading.nextSibling) heading.textContent = key ? '没有匹配的标签' : '点右上角「新建」添加标签';
+            };
+            input.oninput();
+        }
+        function detail(title, list, editable) {
+            const {input, body} = page(title, home, editable ? '编辑' : '', () => edit(title));
+            input.placeholder = '搜索成员';
+            input.oninput = () => {
+                body.replaceChildren();
+                const found = list.filter(e => matches(e, input.value.trim().toLowerCase()));
+                hint(body, found.length ? '共 ' + found.length + ' 位成员' : input.value ? '没有匹配的成员' : editable ? '点右上角「编辑」添加成员' : '暂无成员');
+                found.forEach(e => member(body,e));
+            };
+            input.oninput();
+        }
+        function edit(old) {
+            const chosen = new Set(entries.filter(e => e.tags.has(old)));
+            const {input, body, left, right} = page(old ? '编辑标签' : '新建标签', home, '完成', () => save(false));
+            const name = document.createElement('input');
+            name.className = 'mwx-input mwx-tag-field';
+            name.placeholder = '标签名称';
+            name.value = old || '';
+            input.parentNode.before(name);
+            input.placeholder = '搜索联系人或群聊';
+            const count = hint(body, '');
+            const update = () => count.textContent = '已选 ' + chosen.size + ' 位成员';
+            update();
+            const rows = entries.map(e => {
+                const btn = member(body,e, () => {
+                    if (chosen.has(e)) chosen.delete(e); else chosen.add(e);
+                    paint(); update();
+                });
+                const paint = () => {
+                    btn.setAttribute('aria-pressed', String(chosen.has(e)));
+                    btn.lastChild.textContent = chosen.has(e) ? '✓' : '○';
+                };
+                paint();
+                return [e,btn];
+            });
+            input.oninput = () => rows.forEach(([e,btn]) => btn.hidden = !matches(e,input.value.trim().toLowerCase()));
+            if (old) {
+                const del = row(body,'删除标签','', () => {
+                    del.firstChild.textContent = '确认删除标签？联系人和聊天会保留';
+                    del.lastChild.textContent = '确认';
+                    del.onclick = () => save(true);
+                });
+                del.classList.add('red');
+            }
+            async function save(remove) {
+                if (right.disabled) return;
+                const next = name.value.trim();
+                if (!remove && !next) return notify('请输入标签名称');
+                if (!remove && next !== old && labels.has(next)) return notify('已有同名标签');
+                const previous = [];
+                const change = (obj, key, value) => {
+                    const before = obj[key];
+                    previous.push(() => before === undefined ? delete obj[key] : obj[key] = before);
+                    if (value === undefined) delete obj[key]; else obj[key] = value;
+                };
+                left.disabled = right.disabled = true;
+                body.inert = true;
+                try {
+                    const ids = new Set(folders.filter(f => f.name === old).map(f => f.id));
+                    const id = ids.values().next().value || 'folder_' + Date.now();
+                    const updated = folders.filter(f => !ids.has(f.id));
+                    if (!remove) updated.push({...folders.find(f => f.id === id), id, name: next});
+                    change(db, 'chatFolders', updated);
+                    for (const e of entries) {
+                        const selected = !remove && chosen.has(e);
+                        if (!e.tags.has(old) && !selected) continue;
+                        const c = e.c;
+                        const linked = ids.has(c.folderId);
+                        const extra = Array.isArray(c.folderIds) ? c.folderIds : [];
+                        const keep = extra.filter(v => !ids.has(v));
+                        if (linked) change(c,'folderId', selected ? id : undefined);
+                        if (selected && !linked && e.group) keep.push(id);
+                        if (keep.length !== extra.length || extra.some(v => ids.has(v))) change(c,'folderIds',keep);
+                        if (!e.group) {
+                            const tags = Array.isArray(c.friendState?.tags) ? c.friendState.tags : [];
+                            const rest = tags.filter(t => t !== old);
+                            if (selected && (!linked || tags.includes(old))) rest.push(next);
+                            if (rest.length || tags.length) {
+                                if (!c.friendState) change(c,'friendState',ensureFriendState({}));
+                                change(c.friendState,'tags',rest);
+                            }
+                        }
+                    }
+                    await saveData();
+                } catch (err) {
+                    previous.reverse().forEach(undo => undo());
+                    left.disabled = right.disabled = body.inert = false;
+                    return notify('保存失败，请重试');
+                }
+                openContactTags();
+            }
+        }
+        home();
+    }
+
     function upgradeContactsTabWeChat() {
         const screen = document.getElementById('contacts-screen');
         if (!screen || screen.dataset.mwx4ContactsUpgraded) return;
@@ -2269,11 +2489,7 @@
             if (typeof switchScreen === 'function') switchScreen('chat-list-screen');
             setTimeout(applyChatListFiltersAndTags, 60);
         };
-        group.querySelector('#mwx4-func-tags').onclick = () => {
-            wxChatFilter = 'star';
-            if (typeof switchScreen === 'function') switchScreen('chat-list-screen');
-            setTimeout(applyChatListFiltersAndTags, 60);
-        };
+        group.querySelector('#mwx4-func-tags').onclick = openContactTags;
 
         const searchInput = searchWrap.querySelector('#mwx4-contact-search');
         searchInput.addEventListener('input', () => {
@@ -2411,7 +2627,7 @@
         openProfile,
         openSettings,
         openApply,
-        openNewFriends,
+        openNewFriends, openContactTags,
         interceptSend,
         renderNotice, removeFriend, context,
         isFriend,

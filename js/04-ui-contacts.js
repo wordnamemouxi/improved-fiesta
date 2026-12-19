@@ -1627,194 +1627,8 @@ function setupChatListScreen() {
     chatListContainer.addEventListener('touchend', () => clearTimeout(longPressTimer));
     chatListContainer.addEventListener('touchmove', () => clearTimeout(longPressTimer));
     
-    setupFolderManagement();
+    document.getElementById("chat-category-tabs")?.remove();
     setupImportConfirmModal();
-}
-
-// 文件夹管理
-function setupFolderManagement() {
-    const folderModal = document.getElementById('folder-manage-modal');
-    const folderNameInput = document.getElementById('folder-name-input');
-    const confirmBtn = document.getElementById('folder-confirm-btn');
-    const deleteBtn = document.getElementById('folder-delete-btn');
-    const cancelBtn = document.getElementById('folder-cancel-btn');
-
-    window.openCreateFolderModal = () => {
-        currentFolderActionTarget = null; 
-        document.getElementById('folder-modal-title').textContent = '新建文件夹';
-        folderNameInput.value = '';
-        deleteBtn.style.display = 'none';
-        folderModal.classList.add('visible');
-    };
-
-    window.openEditFolderModal = (folderId) => {
-        const folder = db.chatFolders.find(f => f.id === folderId);
-        if (!folder) return;
-        
-        currentFolderActionTarget = folderId; 
-        document.getElementById('folder-modal-title').textContent = '管理文件夹';
-        folderNameInput.value = folder.name;
-        deleteBtn.style.display = 'block';
-        folderModal.classList.add('visible');
-    };
-
-    confirmBtn.addEventListener('click', async () => {
-        const name = folderNameInput.value.trim();
-        if (!name) return showToast('请输入文件夹名称');
-
-        if (currentFolderActionTarget) {
-            const folder = db.chatFolders.find(f => f.id === currentFolderActionTarget);
-            if (folder) folder.name = name;
-            showToast('文件夹已更新');
-        } else {
-            const newFolder = {
-                id: `folder_${Date.now()}`,
-                name: name
-            };
-            if (!db.chatFolders) db.chatFolders = [];
-            db.chatFolders.push(newFolder);
-            showToast('文件夹已创建');
-        }
-        
-        await saveData();
-        renderChatFolders();
-        folderModal.classList.remove('visible');
-    });
-
-    deleteBtn.addEventListener('click', async () => {
-        if (!currentFolderActionTarget) return;
-        if (confirm('确定删除此文件夹吗？其中的聊天不会被删除，将归入"全部"列表。')) {
-            db.chatFolders = db.chatFolders.filter(f => f.id !== currentFolderActionTarget);
-            
-            db.characters.forEach(c => { if (c.folderId === currentFolderActionTarget) delete c.folderId; });
-            db.groups.forEach(g => { if (g.folderId === currentFolderActionTarget) delete g.folderId; });
-            
-            if (currentFolderId === currentFolderActionTarget) {
-                currentFolderId = 'all';
-            }
-
-            await saveData();
-            renderChatFolders();
-            renderChatList(); 
-            folderModal.classList.remove('visible');
-            showToast('文件夹已删除');
-        }
-    });
-
-    cancelBtn.addEventListener('click', () => folderModal.classList.remove('visible'));
-
-    const moveFolderModal = document.getElementById('move-to-folder-modal');
-    const folderSelectionList = document.getElementById('folder-selection-list');
-    const closeMoveModalBtn = document.getElementById('close-move-folder-modal');
-    let chatToMove = null;
-
-    window.openMoveToFolderModal = (chatId, chatType) => {
-        chatToMove = { id: chatId, type: chatType };
-        folderSelectionList.innerHTML = '';
-        
-        const removeLi = document.createElement('li');
-        removeLi.className = 'list-item';
-        removeLi.textContent = '❌ 移出文件夹 (归入全部)';
-        removeLi.onclick = async () => {
-            await moveChatToFolder(null);
-            moveFolderModal.classList.remove('visible');
-        };
-        folderSelectionList.appendChild(removeLi);
-
-        if (db.chatFolders && db.chatFolders.length > 0) {
-            db.chatFolders.forEach(folder => {
-                const li = document.createElement('li');
-                li.className = 'list-item';
-                li.textContent = `📁 ${folder.name}`;
-                li.onclick = async () => {
-                    await moveChatToFolder(folder.id);
-                    moveFolderModal.classList.remove('visible');
-                };
-                folderSelectionList.appendChild(li);
-            });
-        } else {
-            const emptyLi = document.createElement('li');
-            emptyLi.textContent = '暂无自定义文件夹，请先创建';
-            emptyLi.style.padding = '15px';
-            emptyLi.style.color = '#999';
-            emptyLi.style.textAlign = 'center';
-            folderSelectionList.appendChild(emptyLi);
-        }
-        
-        moveFolderModal.classList.add('visible');
-    };
-
-    closeMoveModalBtn.addEventListener('click', () => moveFolderModal.classList.remove('visible'));
-
-    async function moveChatToFolder(folderId) {
-        if (!chatToMove) return;
-        const { id, type } = chatToMove;
-        const chat = (type === 'private') ? db.characters.find(c => c.id === id) : db.groups.find(g => g.id === id);
-        
-        if (chat) {
-            if (folderId) {
-                chat.folderId = folderId;
-                showToast('已移动到文件夹');
-            } else {
-                delete chat.folderId; 
-                showToast('已移出文件夹');
-            }
-            await saveData();
-            renderChatList();
-        }
-    }
-}
-
-function renderChatFolders() {
-    const container = document.getElementById('chat-category-tabs');
-    if (!container) return;
-    
-    container.innerHTML = ''; 
-
-    const allTab = document.createElement('div');
-    allTab.className = `tab-item ${currentFolderId === 'all' ? 'active pill-black' : 'pill-white'}`;
-    allTab.textContent = 'All';
-    allTab.onclick = () => {
-        currentFolderId = 'all';
-        renderChatFolders(); 
-        renderChatList();    
-    };
-    container.appendChild(allTab);
-
-    if (db.chatFolders && db.chatFolders.length > 0) {
-        db.chatFolders.forEach(folder => {
-            const tab = document.createElement('div');
-            tab.className = `tab-item ${currentFolderId === folder.id ? 'active pill-black' : 'pill-white'}`;
-            tab.textContent = folder.name;
-            
-            tab.onclick = () => {
-                currentFolderId = folder.id;
-                renderChatFolders();
-                renderChatList();
-            };
-
-            tab.addEventListener('contextmenu', (e) => {
-                e.preventDefault();
-                window.openEditFolderModal(folder.id);
-            });
-            let pressTimer;
-            tab.addEventListener('touchstart', () => {
-                pressTimer = setTimeout(() => window.openEditFolderModal(folder.id), 500);
-            });
-            tab.addEventListener('touchend', () => clearTimeout(pressTimer));
-            
-            container.appendChild(tab);
-        });
-    }
-
-    const addTab = document.createElement('div');
-    addTab.className = 'tab-item tab-manage';
-    addTab.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-list-stars" viewBox="0 0 16 16">
-<path fill-rule="evenodd" d="M5 11.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5zm0-4a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5zm0-4a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5z"/>
-<path d="M2.242 2.194a.27.27 0 0 1 .516 0l.162.53c.035.115.14.194.258.194h.551c.259 0 .37.333.164.493l-.468.363a.277.277 0 0 0-.094.3l.173.569c.078.256-.213.462-.423.3l-.417-.324a.267.267 0 0 0-.328 0l-.417.323c-.21.163-.5-.043-.423-.299l.173-.57a.277.277 0 0 0-.094-.299l-.468-.363c-.206-.16-.095-.493.164-.493h.55a.271.271 0 0 0 .259-.194l.162-.53zm0 4a.27.27 0 0 1 .516 0l.162.53c.035.115.14.194.258.194h.551c.259 0 .37.333.164.493l-.468.363a.277.277 0 0 0-.094.3l.173.569c.078.255-.213.462-.423.3l-.417-.324a.267.267 0 0 0-.328 0l-.417.323c-.21.163-.5-.043-.423-.299l.173-.57a.277.277 0 0 0-.094-.299l-.468-.363c-.206-.16-.095-.493.164-.493h.55a.271.271 0 0 0 .259-.194l.162-.53zm0 4a.27.27 0 0 1 .516 0l.162.53c.035.115.14.194.258.194h.551c.259 0 .37.333.164.493l-.468.363a.277.277 0 0 0-.094.3l.173.569c.078.255-.213.462-.423.3l-.417-.324a.267.267 0 0 0-.328 0l-.417.323c-.21.163-.5-.043-.423-.299l.173-.57a.277.277 0 0 0-.094-.299l-.468-.363c-.206-.16-.095-.493.164-.493h.55a.271.271 0 0 0 .259-.194l.162-.53z"/>
-</svg>`;
-    addTab.onclick = () => window.openCreateFolderModal();
-    container.appendChild(addTab);
 }
 
 function handleChatListLongPress(chatId, chatType, x, y) {
@@ -1836,10 +1650,8 @@ function handleChatListLongPress(chatId, chatType, x, y) {
             }
         },
         {
-            label: '移动到文件夹...',
-            action: () => {
-                window.openMoveToFolderModal(chatId, chatType);
-            }
+            label: '特别关心与标签',
+            action: () => window.__mouxiFriendVerify?.openContactTags()
         },
         {
             label: chatType==='private'?'删除好友':'删除群聊',
@@ -1866,22 +1678,12 @@ function renderChatList() {
     const wanted=new Set();
     let position=chatListContainer.firstElementChild;
     
-    if (document.getElementById('chat-category-tabs').children.length === 0) {
-        renderChatFolders();
-    }
-
     const allChats = [...db.characters.map(c => ({...c, type: 'private'})), ...db.groups.map(g => ({
         ...g,
         type: 'group'
     }))];
     
-    let filteredChats;
-    if (currentFolderId === 'all') {
-        filteredChats = allChats.filter(chat => !chat.folderId);
-    } else {
-        filteredChats = allChats.filter(chat => chat.folderId === currentFolderId);
-    }
-
+    const filteredChats = allChats;
     document.getElementById('no-chats-placeholder').style.display = filteredChats.length === 0 ? 'block' : 'none';
     
     const sortedChats = filteredChats.sort((a, b) => {

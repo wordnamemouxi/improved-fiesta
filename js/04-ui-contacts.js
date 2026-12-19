@@ -2194,8 +2194,21 @@ async function parseCharZip(file) {
         }
     }
 
+    let ourDays = null;
+    const ourDaysFileName = jsonNames.find(name => /(^|\/)our_days\.json$/i.test(name));
+    if (ourDaysFileName) {
+        try {
+            const parsedOurDays = JSON.parse(decodeText(files[ourDaysFileName]));
+            if (parsedOurDays && typeof parsedOurDays === 'object' && Array.isArray(parsedOurDays.scopes)) {
+                ourDays = parsedOurDays;
+            }
+        } catch {
+            // 忽略损坏的我们的日子数据，不影响主流程
+        }
+    }
+
     // 查找角色卡 JSON（优先 character.json / *-角色卡.json，排除内部配套文件）
-    const candidateJsons = jsonNames.filter(name => !/(^|\/)(manifest|worldbooks|uwu_character|photos|stickers)\.json$/i.test(name));
+    const candidateJsons = jsonNames.filter(name => !/(^|\/)(manifest|worldbooks|uwu_character|photos|stickers|our_days)\.json$/i.test(name));
     candidateJsons.sort((a, b) => {
         const score = n => (/(^|\/)character\.json$/i.test(n) ? 0 : (/角色卡\.json$/i.test(n) ? 1 : 2));
         return score(a) - score(b);
@@ -2301,7 +2314,7 @@ async function parseCharZip(file) {
     return {
         data: charData,
         avatar,
-        packageExtras: { attachedWorldBooks, uwuProfile, photos, stickers }
+        packageExtras: { attachedWorldBooks, uwuProfile, photos, stickers, ourDays }
     };
 }
 
@@ -2401,6 +2414,247 @@ function characterCardAvatar(value) {
     return /^https?:\/\//i.test(value) ? value : '';
 }
 
+
+const CHAR_OUR_DAYS_CUSTOM_DB = 'mx_our_days_custom_assets_v1';
+const CHAR_OUR_DAYS_CUSTOM_FB = 'mx_our_days_custom_assets_fb_v1';
+
+async function readCharOurDaysCustomLib() {
+    let loaded = null;
+    try {
+        if (typeof indexedDB !== 'undefined') {
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(CHAR_OUR_DAYS_CUSTOM_DB, 1);
+                req.onupgradeneeded = () => {
+                    const dbInst = req.result;
+                    if (!dbInst.objectStoreNames.contains('kv')) dbInst.createObjectStore('kv');
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                loaded = await new Promise((resolve, reject) => {
+                    const tx = idb.transaction('kv', 'readonly');
+                    const r = tx.objectStore('kv').get('lib');
+                    r.onsuccess = () => resolve(r.result || null);
+                    r.onerror = () => reject(r.error);
+                });
+            } finally {
+                try { idb.close(); } catch {}
+            }
+        }
+    } catch {}
+    if (!loaded) {
+        try { loaded = JSON.parse(localStorage.getItem(CHAR_OUR_DAYS_CUSTOM_FB) || 'null'); } catch {}
+    }
+    if (!loaded || typeof loaded !== 'object') return null;
+    const lib = {
+        hair: Array.isArray(loaded.hair) ? loaded.hair : [],
+        clothes: Array.isArray(loaded.clothes) ? loaded.clothes : [],
+        acc: Array.isArray(loaded.acc) ? loaded.acc : [],
+        sticker: Array.isArray(loaded.sticker) ? loaded.sticker : []
+    };
+    return (lib.hair.length + lib.clothes.length + lib.acc.length + lib.sticker.length) > 0 ? lib : null;
+}
+
+async function mergeCharOurDaysCustomLib(incoming) {
+    if (!incoming || typeof incoming !== 'object') return { ok: true };
+    const current = (await readCharOurDaysCustomLib()) || { hair: [], clothes: [], acc: [], sticker: [] };
+    let changed = false;
+    for (const cat of ['hair', 'clothes', 'acc', 'sticker']) {
+        const list = Array.isArray(incoming[cat]) ? incoming[cat] : [];
+        if (!list.length) continue;
+        const existingIds = new Set(current[cat].map(x => x && x.id).filter(Boolean));
+        for (const item of list) {
+            if (!item || typeof item !== 'object') continue;
+            if (item.id && existingIds.has(item.id)) continue;
+            if (item.id) existingIds.add(item.id);
+            current[cat].push(item);
+            changed = true;
+        }
+    }
+    if (!changed) return { ok: true };
+    let lastErr = null;
+    try {
+        if (typeof indexedDB !== 'undefined') {
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(CHAR_OUR_DAYS_CUSTOM_DB, 1);
+                req.onupgradeneeded = () => {
+                    const dbInst = req.result;
+                    if (!dbInst.objectStoreNames.contains('kv')) dbInst.createObjectStore('kv');
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                await new Promise((resolve, reject) => {
+                    const tx = idb.transaction('kv', 'readwrite');
+                    tx.objectStore('kv').put(current, 'lib');
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                });
+                return { ok: true };
+            } finally {
+                try { idb.close(); } catch {}
+            }
+        }
+    } catch (e) { lastErr = e; }
+    try {
+        localStorage.setItem(CHAR_OUR_DAYS_CUSTOM_FB, JSON.stringify(current));
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: e || lastErr || new Error('存储空间不足') };
+    }
+}
+
+async function collectCharacterOurDaysData(character, { compact = false } = {}) {
+    if (!character || !character.id) return null;
+    const cid = String(character.id);
+    const prefixes = [
+        { field: 'book', prefix: 'mx.days.v5.pd.1.' },
+        { field: 'thumb', prefix: 'mx.days.v5.thumb.' },
+        { field: 'jots', prefix: 'mx.jots.' }
+    ];
+    const byArchive = new Map();
+    for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        const match = prefixes.find(p => key.startsWith(p.prefix));
+        if (!match) continue;
+        const scopeStr = key.slice(match.prefix.length);
+        let parsedScope;
+        try { parsedScope = JSON.parse(scopeStr); } catch { continue; }
+        if (!Array.isArray(parsedScope) || parsedScope.length !== 2 || String(parsedScope[0]) !== cid) continue;
+        const archId = parsedScope[1] || null;
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        let val;
+        try { val = JSON.parse(raw); } catch { continue; }
+        if (match.field === 'thumb' && compact && val && typeof val === 'object') {
+            const copyThumb = { ...val };
+            delete copyThumb.dataUrl;
+            val = copyThumb;
+        }
+        const mapKey = archId === null ? '__null__' : String(archId);
+        if (!byArchive.has(mapKey)) byArchive.set(mapKey, { archiveId: archId });
+        byArchive.get(mapKey)[match.field] = val;
+    }
+    const scopes = [...byArchive.values()];
+    if (!scopes.length) return null;
+    const customAssets = compact ? null : await readCharOurDaysCustomLib();
+    return {
+        format: 'uwu-our-days',
+        version: 1,
+        scopes,
+        ...(customAssets ? { customAssets } : {})
+    };
+}
+
+async function restoreCharacterOurDaysData(ourDaysData, newChar, archiveIds) {
+    const report = { restoredCount: 0, failedItems: [], fallbackMapped: 0 };
+    if (!ourDaysData || !Array.isArray(ourDaysData.scopes) || !ourDaysData.scopes.length || !newChar?.id) return report;
+    const newCid = String(newChar.id);
+    const validArchives = new Set((Array.isArray(newChar.archives) ? newChar.archives : []).map(a => a?.id).filter(Boolean));
+    const defaultArch = newChar.activeArchiveId || null;
+    const hasExplicitArchiveScope = ourDaysData.scopes.some(s => s && s.archiveId);
+    const writtenScopes = new Set();
+
+    // 优先处理能够精确匹配到新存档 ID 的条目，未匹配旧存档则安全回退到当前默认存档，避免写入无法打开的孤立键
+    const orderedScopes = [...ourDaysData.scopes].sort((a, b) => {
+        const score = x => {
+            const oa = x?.archiveId || null;
+            if (oa !== null && (archiveIds.has(oa) || validArchives.has(oa))) return 0;
+            if (oa === null) return 1;
+            return 2;
+        };
+        return score(a) - score(b);
+    });
+
+    for (const entry of orderedScopes) {
+        if (!entry || typeof entry !== 'object') continue;
+        const oldArch = entry.archiveId || null;
+        let newArch = null;
+        if (oldArch !== null) {
+            if (archiveIds.has(oldArch)) {
+                newArch = archiveIds.get(oldArch);
+            } else if (validArchives.has(oldArch)) {
+                newArch = oldArch;
+            } else {
+                // 找不到旧存档映射时回退到当前可用存档（若该槽位已被精确匹配占用则跳过，防止覆盖）
+                newArch = defaultArch;
+                const fallbackKey = JSON.stringify([newCid, newArch]);
+                if (writtenScopes.has(fallbackKey)) {
+                    report.failedItems.push('部分旧存档手账（未找到对应存档）');
+                    continue;
+                }
+                report.fallbackMapped++;
+            }
+        } else if (!hasExplicitArchiveScope && defaultArch) {
+            newArch = defaultArch;
+        }
+        const newScope = JSON.stringify([newCid, newArch]);
+        writtenScopes.add(newScope);
+
+        if (entry.book && typeof entry.book === 'object') {
+            try {
+                const cloned = JSON.parse(JSON.stringify(entry.book));
+                let payload = cloned;
+                if (Array.isArray(cloned.all) && cloned.all[0] && typeof cloned.all[0] === 'object') {
+                    cloned.all[0].charId = newCid;
+                } else {
+                    cloned.charId = newCid;
+                    payload = { all: [cloned], active: 0 };
+                }
+                localStorage.setItem('mx.days.v5.pd.1.' + newScope, JSON.stringify(payload));
+                report.restoredCount++;
+            } catch (e) {
+                console.warn('还原我们的日子手账失败:', e);
+                report.failedItems.push('手账与装扮数据');
+            }
+        }
+        if (entry.thumb && typeof entry.thumb === 'object') {
+            try {
+                localStorage.setItem('mx.days.v5.thumb.' + newScope, JSON.stringify(entry.thumb));
+                report.restoredCount++;
+            } catch (e) {
+                console.warn('还原我们的日子快照失败:', e);
+                report.failedItems.push('合照布置快照');
+            }
+        }
+        if (entry.jots && typeof entry.jots === 'object') {
+            try {
+                // 导入到新角色/新设备时重置旧消息游标并要求重新确认自动整理 API 授权，保留整理提示词
+                const sanitizedJots = {
+                    auto: false,
+                    hint: typeof entry.jots.hint === 'string' ? entry.jots.hint : '',
+                    cursor: '',
+                    lastPull: '',
+                    version: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now())
+                };
+                localStorage.setItem('mx.jots.' + newScope, JSON.stringify(sanitizedJots));
+                report.restoredCount++;
+            } catch (e) {
+                console.warn('还原随手记偏好失败:', e);
+                report.failedItems.push('随手记配置');
+            }
+        }
+    }
+    if (ourDaysData.customAssets && typeof ourDaysData.customAssets === 'object') {
+        try {
+            const res = await mergeCharOurDaysCustomLib(ourDaysData.customAssets);
+            if (!res?.ok) {
+                console.warn('合并自定义像素素材失败:', res?.error);
+                report.failedItems.push('自定义像素素材');
+            } else {
+                report.restoredCount++;
+            }
+        } catch (e) {
+            console.warn('合并自定义像素素材失败:', e);
+            report.failedItems.push('自定义像素素材');
+        }
+    }
+    return report;
+}
+
 async function exportCharacterCard(character, includeMemory) {
     const bound = new Set(character.worldBookIds || []);
     const entries = db.worldBooks.filter(book => bound.has(book.id) && book.type !== 'folder').map(book => {
@@ -2427,6 +2681,8 @@ async function exportCharacterCard(character, includeMemory) {
             enabled: character.memorySettings?.enabled === true,
             organizeStylePrompt: memoryBatch.cleanStylePrompt(character.memorySettings?.organizeStylePrompt) };
     }
+    const compactOurDays = await collectCharacterOurDaysData(character, { compact: true });
+    if (compactOurDays) extensions.uwu_our_days = compactOurDays;
     return { spec: 'chara_card_v2', spec_version: '2.0', data: {
         name: character.realName || character.remarkName || 'UwU 角色', description: character.persona || '',
         personality: '', scenario: '', first_mes: '', mes_example: '', creator_notes: '', system_prompt: '',
@@ -2504,7 +2760,9 @@ async function collectCharacterPackageData(character) {
         ? (db.myStickers || []).filter(s => s && stickerGroupSet.has(s.group)).map(s => ({ ...s }))
         : [];
 
-    return { uwuProfile, worldbooks, photos, stickers };
+    const ourDays = await collectCharacterOurDaysData(character, { compact: false });
+
+    return { uwuProfile, worldbooks, photos, stickers, ourDays };
 }
 
 function showCharacterCardExport(character) {
@@ -2520,7 +2778,7 @@ function showCharacterCardExport(character) {
     const journalCount = Array.isArray(character.memoryJournals) ? character.memoryJournals.length : 0;
     const archiveCount = Array.isArray(character.archives) ? character.archives.length : 1;
 
-    const tip = element('p', `将把角色卡连同聊天记录 (${msgCount})、日记 (${journalCount})、存档 (${archiveCount})、世界书 (${wbEntryCount})、相片、表情包与长期记忆一并打包为 ZIP 压缩包。`);
+    const tip = element('p', `将把角色卡连同聊天记录 (${msgCount})、日记 (${journalCount})、存档 (${archiveCount})、世界书 (${wbEntryCount})、我们的日子手账与装扮、相片、表情包与长期记忆一并打包为 ZIP 压缩包。`);
     const status = element('p');
     status.setAttribute('role', 'status');
     const fallbackBox = element('div');
@@ -2603,7 +2861,8 @@ function showCharacterCardExport(character) {
                     profile: 'uwu_character.json',
                     worldbooks: 'worldbooks.json',
                     photos: 'photos.json',
-                    stickers: 'stickers.json'
+                    stickers: 'stickers.json',
+                    ...(pkg.ourDays ? { ourDays: 'our_days.json' } : {})
                 },
                 stats: {
                     historyCount: Array.isArray(pkg.uwuProfile.history) ? pkg.uwuProfile.history.length : 0,
@@ -2613,20 +2872,25 @@ function showCharacterCardExport(character) {
                     worldBookCount: pkg.worldbooks.entries.filter(item => item.type !== 'folder').length,
                     photoCount: pkg.photos.length,
                     stickerCount: pkg.stickers.length,
+                    ourDaysCount: pkg.ourDays?.scopes?.length || 0,
                     includesMemory: Boolean(include.checked)
                 }
             };
             let blob, filename;
             if (typeof fflate !== 'undefined' && typeof fflate.zipSync === 'function') {
                 // 使用 level: 1 降低手机 WebView 打包内存与耗时，避免卡死无响应
-                const zipData = fflate.zipSync({
+                const zipEntries = {
                     'manifest.json': fflate.strToU8(JSON.stringify(manifest, null, 2)),
                     'character.json': fflate.strToU8(JSON.stringify(card, null, 2)),
                     'uwu_character.json': fflate.strToU8(JSON.stringify(pkg.uwuProfile, null, 2)),
                     'worldbooks.json': fflate.strToU8(JSON.stringify(pkg.worldbooks, null, 2)),
                     'photos.json': fflate.strToU8(JSON.stringify(pkg.photos, null, 2)),
                     'stickers.json': fflate.strToU8(JSON.stringify(pkg.stickers, null, 2))
-                }, { level: 1 });
+                };
+                if (pkg.ourDays) {
+                    zipEntries['our_days.json'] = fflate.strToU8(JSON.stringify(pkg.ourDays, null, 2));
+                }
+                const zipData = fflate.zipSync(zipEntries, { level: 1 });
                 blob = new Blob([zipData], { type: 'application/zip' });
                 filename = `${name}-角色卡.zip`;
             } else {
@@ -3073,8 +3337,11 @@ async function createCharacterFromData(data, avatar, { first=false, includeMemor
 
     const addedBooks = new Set(db.worldBooks.slice(bookCount));
     const addedStickerSet = new Set(addedStickers);
-    delete newChar.friendState;
-    if(first)newChar.friendState={first:true,status:'initial'};
+    if (first) {
+        newChar.friendState = { first: true, status: 'initial' };
+    } else if (!clonedProfile?.friendState) {
+        delete newChar.friendState;
+    }
     db.characters.push(newChar);
     try {
         await dexieDB.transaction('rw', dexieDB.tables, async () => {
@@ -3102,9 +3369,19 @@ async function createCharacterFromData(data, avatar, { first=false, includeMemor
         }
         throw error;
     }
+    const importedOurDays = packageExtras?.ourDays || charData.extensions?.uwu_our_days || null;
+    let ourDaysReport = null;
+    if (importedOurDays) {
+        ourDaysReport = await restoreCharacterOurDaysData(importedOurDays, newChar, archiveIds);
+    }
     renderChatList();
     renderContactList();
-    showToast(`角色“${newChar.remarkName}”导入成功！`);
+    if (ourDaysReport?.failedItems?.length) {
+        const uniqueFailed = [...new Set(ourDaysReport.failedItems)];
+        showToast(`角色“${newChar.remarkName}”已导入，但我们的日子有 ${uniqueFailed.length} 项恢复失败（${uniqueFailed.slice(0, 2).join('、')}），请检查存储空间`);
+    } else {
+        showToast(`角色“${newChar.remarkName}”导入成功！`);
+    }
     if(first)window.__mouxiFriendVerify.openApply(newChar.id);
 }
 
@@ -3187,6 +3464,8 @@ function showImportConfirmModal(data, avatar, packageExtras = null) {
             if (archiveCount) parts.push(`${archiveCount} 个存档`);
         }
         if (wbCount) parts.push(`${wbCount} 条世界书`);
+        const ourDays = packageExtras?.ourDays || (data.data || data)?.extensions?.uwu_our_days;
+        if (ourDays?.scopes?.length) parts.push(`我们的日子 (${ourDays.scopes.length} 份装扮与手账)`);
         if (photos.length) parts.push(`${photos.length} 张相片`);
         if (stickers.length) parts.push(`${stickers.length} 个表情`);
 

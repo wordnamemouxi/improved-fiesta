@@ -79,6 +79,24 @@ nav .search{margin-left:0}
 .jot .row b{font-size:13px;color:var(--accent);font-weight:600}
 .jot p{font-size:15px;line-height:1.6;margin-top:4px;white-space:pre-wrap}
 .jot small{font-variant-numeric:tabular-nums}
+
+/* === 锚点点击浮窗（点外部自动关闭） === */
+#mark-popover{position:fixed;z-index:9999;max-width:min(320px,calc(100vw - 28px));width:max-content;min-width:210px;background:rgba(255,250,248,.97);border:1px solid rgba(116,70,84,.18);border-radius:16px;box-shadow:0 12px 32px rgba(72,38,52,.22);padding:12px 14px;backdrop-filter:blur(10px);color:#462e39;animation:mpopIn .16s ease-out}
+@keyframes mpopIn{from{opacity:0;transform:translate(-50%,-6px) scale(.96)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+#mark-popover .mp-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+#mark-popover .mp-ico{width:34px;height:34px;flex:none;display:flex;align-items:center;justify-content:center}
+#mark-popover .mp-title{font-size:15px;font-weight:700;color:#3d2431;line-height:1.3}
+#mark-popover .mp-sub{font-size:11px;color:#8e6b78;margin-top:2px}
+#mark-popover .mp-body{font-size:13px;line-height:1.6;color:#4f3542;white-space:pre-wrap;word-break:break-word;max-height:190px;overflow-y:auto;background:rgba(116,70,84,.05);padding:8px 10px;border-radius:10px}
+#mark-popover .mp-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;font-size:12px}
+#mark-popover .mp-foot button{border:0;background:transparent;color:#8c5468;font-size:12px;padding:3px 6px;border-radius:8px;cursor:pointer}
+#mark-popover .mp-foot button:active{background:rgba(116,70,84,.1)}
+.pull-item{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border-radius:12px;background:rgba(116,70,84,.05);margin-bottom:8px}
+.pull-item input[type=checkbox]{margin-top:3px;flex:none;width:16px;height:16px}
+.pull-item-body{flex:1;min-width:0;font-size:13px;line-height:1.5}
+.pull-item-body b{display:block;color:#3d2431;margin-bottom:2px}
+.pull-item-body small{display:block;color:#7e5f6b}
+
 </style>
 <div id="hero"><div id="sky"></div><header></header><div class="count"></div><button id="post" onclick="postcard()" aria-label="看看她留的话"></button><button id="love" onclick="postcard()" aria-label="她的悄悄话"></button></div>
 <main><div id="upcoming"></div><nav></nav><section id="list"></section></main><footer></footer>
@@ -490,6 +508,7 @@ function syncThumbSnapshot(){
           mode: String(S.mode || ''),
           why: String(S.why || '').slice(0, 220),
           arrangedByAi: S.mode === 'AI 自主布置',
+          isExample: Boolean(S.mode && String(S.mode).includes('离线试搭')),
           arrangedAt: S.arrangedAt || Date.now()
         },
         updatedAt: Date.now()
@@ -888,7 +907,7 @@ function journal(){
 $('#upcoming').innerHTML=tab==1?'<div class="space"></div>':anniversary(events()[0],true)
 $('nav').innerHTML=['时光轴','纪念日','她写的','随手记'].map((x,i)=>button(x,`change(${i===3?4:i})`,tab===(i===3?4:i)?'sel':'')).join('')+`<button aria-label="搜索" class="search" onclick="change(3)">${ico('search')}</button>`
 if(tab===4){
-  $('footer').innerHTML=button(ico('star')+'让她写','askJot()','soft')+button(ico('add')+'记一句','editJot()','primary')
+  $('footer').innerHTML=button(ico('star')+'一键全部拉取','openPullAll()','soft')+button(ico('add')+'记一句','editJot()','primary')
   $('#list').innerHTML='<div class="row jotbar"><small>两人可见</small>'+button('↻ 拉取','jotSettings()','pull')+'</div><div class="jots">'+(jotRows.length?jotRows.map((x,i)=>{
     const who=x.her?S.name:S.meName
     const when=x.day===today?x.time:(diff(x.day)===1?'昨天':x.day.slice(5).replace('-','.'))+' '+x.time
@@ -897,7 +916,7 @@ if(tab===4){
   portraits()
   return
 }
-$('footer').innerHTML=button(ico('star')+'让她写','invite()','soft')+button(ico('add')+(tab===1?'添加纪念日':'记一件事'),`edit(-1,${tab===1})`,'primary')
+$('footer').innerHTML=button(ico('star')+'一键全部拉取','openPullAll()','soft')+button(ico('add')+(tab===1?'添加纪念日':'记一件事'),`edit(-1,${tab===1})`,'primary')
 $('#list').innerHTML=tab==1?events().map(x=>anniversary(x)).join('')+button('管理纪念日特效','dress(3)','link full'):(tab==3?'<input type="search" placeholder="找一句话、一个日期…" oninput="q=this.value;feed()">':'')+'<div id="feed"></div>';if(tab!==1)feed();if(tab===3)$('#list input').focus()}
 function feed(){let out='',last='',items=S.items.map((x,i)=>({...x,i})).filter(x=>tab!==2||x.a==='她').filter(x=>!q||(x.s+x.t+x.day).includes(q)).sort((a,b)=>b.day.localeCompare(a.day))
 for(let x of items){let m=x.day.slice(0,7);if(m!==last){last=m;out+=`<div class="month">${m.replace('-',' / ')}<span>${items.filter(y=>y.day.startsWith(m)).length} 件小事</span></div>`}
@@ -1227,7 +1246,7 @@ p.marks.forEach((m,i)=>{
   b.style.left=m.x+'%'; b.style.top=m.y+'%';
   el.append(b);
   makeDraggable(b, el, (nx,ny)=>{m.x=nx;m.y=ny;}, ()=>{
-    if(!edit){openMark(i);return}
+    if(!edit){openMark(i,b);return}
     selected=i; if(view===4)$('#custom').innerHTML=editMarks();
     el.querySelectorAll('.mark').forEach(x=>x.classList.toggle('chosen',x===b));
   });
@@ -1239,9 +1258,57 @@ function setLiveMarkScale(i, val){
   let lbl=$('#liveMarkScaleVal'); if(lbl) lbl.textContent=Math.round(sc*100)+'%';
   let rng=$('#liveMarkScaleRng'); if(rng) rng.value=sc;
 }
-function openMark(i){let m=S.marks[i],n=S.items.findIndex(x=>x.id&&x.id===m.link),sc=m.scale||1
+function closeMarkPopover(){
+  const old=$('#mark-popover');
+  if(old)old.remove();
+}
+document.addEventListener('pointerdown',e=>{
+  const pop=$('#mark-popover');
+  if(!pop)return;
+  if(pop.contains(e.target)||e.target.closest('.mark'))return;
+  closeMarkPopover();
+},true);
+function openMark(i,anchorEl){
+  closeMarkPopover();
+  const m=S.marks[i];
+  if(!m)return;
+  const n=S.items.findIndex(x=>x.id&&x.id===m.link);
+  const pop=document.createElement('div');
+  pop.id='mark-popover';
+  const who=m.suggested||m.creative?(esc(S.name||'她')+' 留下的锚点'):'我们的锚点';
+  const msg=m.s?esc(m.s):'（还没有写下留言）';
+  pop.innerHTML=`
+    <div class="mp-head">
+      <div class="mp-ico">${charm(m.k)}</div>
+      <div>
+        <div class="mp-title">${esc(m.t||'小锚点')}</div>
+        <div class="mp-sub">${who}${m.k?' · '+esc(m.k):''}</div>
+      </div>
+    </div>
+    <div class="mp-body">${msg}</div>
+    <div class="mp-foot">
+      <span>${n>=0?`<button type="button" id="mp-link-btn">查看「${esc(S.items[n].t)}」</button>`:'<span style="color:#a48692;font-size:11px">点空白处关闭</span>'}</span>
+      <button type="button" id="mp-edit-btn">调整 / 编辑</button>
+    </div>`;
+  document.body.appendChild(pop);
+  // 定位到锚点附近且不超出屏幕
+  const rect=anchorEl?.getBoundingClientRect?.();
+  const vw=window.innerWidth, vh=window.innerHeight;
+  const pw=pop.offsetWidth||260, ph=pop.offsetHeight||160;
+  let cx=rect?(rect.left+rect.width/2):(vw/2);
+  cx=Math.max(pw/2+12, Math.min(vw-pw/2-12, cx));
+  let top=rect?(rect.bottom+10):(vh*0.26);
+  if(top+ph>vh-16 && rect) top=Math.max(12, rect.top-ph-10);
+  pop.style.left=cx+'px';
+  pop.style.top=top+'px';
+  pop.style.transform='translateX(-50%)';
+  const linkBtn=pop.querySelector('#mp-link-btn');
+  if(linkBtn)linkBtn.onclick=()=>{closeMarkPopover();detail(n)};
+  pop.querySelector('#mp-edit-btn').onclick=()=>{closeMarkPopover();openMarkSheet(i)};
+}
+function openMarkSheet(i){let m=S.marks[i],n=S.items.findIndex(x=>x.id&&x.id===m.link),sc=m.scale||1
 sheet(m.creative?'我们的锚点 · 创作':'我们的锚点',`<div class="sticker large">${charm(m.k)}</div><h2 class="txt">${esc(m.t||'小锚点')}</h2><article>${esc(m.s)}</article>`
-+`<div class="block"><div class="label" style="margin-top:0">锚点大小（可直接拖动画面里的贴纸摆放）</div><div class="scale-row"><button type="button" onclick="setLiveMarkScale(${i},${Math.max(0.5,+(sc-0.15).toFixed(2))});openMark(${i})">缩小</button><input id="liveMarkScaleRng" type="range" min="0.5" max="2.2" step="0.05" value="${sc}" oninput="setLiveMarkScale(${i},this.value)"><button type="button" onclick="setLiveMarkScale(${i},${Math.min(2.2,+(sc+0.15).toFixed(2))});openMark(${i})">放大</button><span id="liveMarkScaleVal">${Math.round(sc*100)}%</span></div></div>`
++`<div class="block"><div class="label" style="margin-top:0">锚点大小（可直接拖动画面里的贴纸摆放）</div><div class="scale-row"><button type="button" onclick="setLiveMarkScale(${i},${Math.max(0.5,+(sc-0.15).toFixed(2))});openMarkSheet(${i})">缩小</button><input id="liveMarkScaleRng" type="range" min="0.5" max="2.2" step="0.05" value="${sc}" oninput="setLiveMarkScale(${i},this.value)"><button type="button" onclick="setLiveMarkScale(${i},${Math.min(2.2,+(sc+0.15).toFixed(2))});openMarkSheet(${i})">放大</button><span id="liveMarkScaleVal">${Math.round(sc*100)}%</span></div></div>`
 +(n<0?'':button('回到「'+esc(S.items[n].t)+'」',`detail(${n})`,'soft full'))
 +`<div class="row" style="margin-top:8px">${button('编辑 / 换图标',`selected=${i};dress(4)`,'soft')}${button('删除锚点',`S.marks.splice(${i},1);save('已删除这个锚点')`,'link')}</div>`)}
 
@@ -1373,7 +1440,7 @@ function endpoint(cfg,path,autoV1=true){
   return u.href;
 }
 function extractJsonObject(raw){
-  if(typeof raw!=='string'||!raw.trim()||raw.length>=150000)return null;
+  if(typeof raw!=='string'||!raw.trim())return null;
   if(raw.trim().startsWith('['))throw Error('需要 JSON 对象');
   const chunks=raw.match(/```(?:json)?\s*[\s\S]*?```/gi)||[raw];
   for(const text of chunks){
@@ -1392,7 +1459,7 @@ async function callApi(cfg,payload){
   request?.abort();
   const ctrl=request=new AbortController();
   let timedOut=false;
-  const timer=setTimeout(()=>{timedOut=true;ctrl.abort()},180000);
+  const timer=setTimeout(()=>{timedOut=true;ctrl.abort()},300000);
   try{
     const gemini=isGeminiApi(cfg);
     const makeInit=(bodyObj)=>{
@@ -1452,7 +1519,7 @@ async function callApi(cfg,payload){
     if(parsed)return parsed;
     throw Error('模型未返回完整 JSON，请重新生成');
   }catch(e){
-    if(timedOut)throw Error('请求超时（已等待 180 秒），请重试或切换响应更快的模型');
+    if(timedOut)throw Error('请求超时（已等待 300 秒），请重试或切换响应更快的模型');
     if(e && (e.name==='AbortError'||/aborted/i.test(String(e.message||''))))throw Error('请求已取消，请重新点击生成');
     throw e;
   }finally{clearTimeout(timer);if(request===ctrl)request=null}
@@ -1654,6 +1721,10 @@ async function modelPick(){
   try{
     box.textContent='正在生成预览…';
     const data={
+      重要角色对应说明: {
+        me: `用户「${p.meName}」（画面左侧小人，用户视角里的“我”，不是你！）`,
+        her: `你自己/角色本人「${p.name}」（画面右侧小人，用户视角里的“她”）`
+      },
       用户要求: p.brief || '请根据你的人设、我们的记忆和此刻心情，自由布置双人造型、配色、场景背景、小猫和锚点内容！',
       允许修改项: areas.filter((_,i)=>p.allow[i]),
       可选发型: PD_HAIRS.map(x=>x.id+':'+x.name),
@@ -1665,7 +1736,7 @@ async function modelPick(){
       可选小猫毛色: breeds.map((n,i)=>i+':'+n),
       可选锚点与摆件贴纸: charms
     };
-    let sysPrompt = '你是「'+p.name+'」，正在为「'+p.meName+'」和你自己布置「我们的日子」像素手账合照。请完全以你的人设和口吻，根据用户要求与记忆（记忆仅作参考，不要编造不存在的经历），自主设置双人发型/发色/挑染/衣服/衣色/发饰/发饰色、双人围巾与颜色、场景背景/时段/主题色、小猫(或替换成贴纸摆件)、画面里的锚点贴纸与锚点留言内容(title和note)、以及合照悄悄话(quote)。\n'
+    let sysPrompt = '你是「'+p.name+'」，正在为「'+p.meName+'」和你自己布置「我们的日子」像素手账合照。\n【关键视角约定——绝对不要搞反！】本页面以用户视角命名字段：JSON 里的 `me` 固定代表用户「'+p.meName+'」（画面左边的小人，绝对不是你！）；JSON 里的 `her` 固定代表你自己/角色本人「'+p.name+'」（画面右边的小人）。请一定把用户「'+p.meName+'」的造型写在 `me` 里，把你自己「'+p.name+'」的造型写在 `her` 里！\n请完全以你的人设和口吻，根据用户要求与记忆（记忆仅作参考，不要编造不存在的经历），自主设置双人发型/发色/挑染/衣服/衣色/发饰/发饰色、双人围巾与颜色、场景背景/时段/主题色、小猫(或替换成贴纸摆件)、画面里的锚点贴纸与锚点留言内容(title和note)、以及合照悄悄话(quote)。\n'
       + '请仅返回严格合法的 JSON（不要 markdown 代码块外多余文字）。所有颜色必须是 #RRGGBB；发型/衣服/发饰请填可选列表里的英文 id（自定义素材填 u_ 开头的 id）；锚点 icon 必须取自可选贴纸列表原文；marks 可返回 1~4 个，每项含 icon, title(<=16字), note(真诚动人的锚点留言, <=120字), x(10~90), y(45~85), scale(0.8~1.5)；只新增锚点。未在允许修改项里的字段会被自动忽略。\n'
       + 'JSON 示例格式：' + JSON.stringify({
           me:{hair:'messybun',hairColor:'#3a2d46',hiOn:false,hiColor:'#ff9ec2',clothes:'sweatshirt',clothesColor:'#f6e3c8',acc:'sakura',accColor:'#ff9fb8',skin:'#ffd8c2'},
@@ -1791,6 +1862,121 @@ async function writeDraft(first){
     edit(-1,false,{day,t:x.title,s:x.body,a:'她',k:'信',v:false,ai:x.kind,fiction:x.kind!=='回忆'});
   }catch(e){box.textContent=e.message}
 }
+
+let _pullAllResult=null;
+function openPullAll(){
+  _pullAllResult=null;
+  sheet('一次 API 全部拉取（除装扮外）',
+    '<p class="hint">除「装扮我们的日子」单独生成外，这里一次 API 请求就能按实际情况批量整理出纪念日、多条手账故事、多条随手记与多个画面锚点（不限 1 条，按资料实际内容生成，不设最大 token，超时 300 秒）。</p>'
+    +textField('pullTopic','补充线索或重点（选填）','','比如：把最近聊天和长期记忆里值得记的事情都整理出来',300)
+    +controls()
+    +button('开始一次全部拉取','runPullAll()')
+    +'<div id="pullAllPreview" style="margin-top:10px"></div>');
+  setupApi();
+  // 保持可选资料默认不勾选，由用户按需主动勾选后再拉取
+}
+async function runPullAll(){
+  const box=$('#msg'), previewBox=$('#pullAllPreview');
+  box.textContent='正在一次拉取纪念日、手账、随手记与锚点（最长等待 300 秒）…';
+  if(previewBox)previewBox.innerHTML='';
+  try{
+    const sysPrompt='你是「'+S.name+'」，正在和「'+S.meName+'」整理「我们的日子」。请基于提供的聊天记录、世界书、长期记忆与补充线索，一次性整理出所有值得记录的内容（不包含像素装扮）。'
+      +'重要原则：按真实资料情况决定每类返回条数，可能有很多条（例如 2~10 条故事、2~8 条随手记、1~6 个画面锚点），不要强行只写 1 条，也不要编造不存在的经历；没有新内容的类别返回空数组 []。'
+      +'严格返回 JSON 对象：{"meet":"YYYY-MM-DD或空串","love":"YYYY-MM-DD或空串","stories":[{"title":"标题<=30字","body":"第一人称故事正文","day":"YYYY-MM-DD或空串","kind":"回忆或推测或创作","ann":false,"k":"信或歌或历或星"}],"jots":[{"text":"角色口吻随手记短句<=280字"}],"marks":[{"icon":"可选贴纸名","title":"锚点名字<=16字","note":"角色写给这个锚点的留言<=140字","x":20,"y":65,"scale":1.0}]}。';
+    const data={
+      补充线索:val('pullTopic'),
+      已有日期:{相识日:S.meet||'',恋爱日:S.love||''},
+      已有手账标题:S.items.slice(0,25).map(x=>x.day+' '+x.t),
+      已有锚点名字:S.marks.slice(0,20).map(m=>m.t),
+      可选锚点贴纸:charms
+    };
+    const res=await generate(sysPrompt,S,data);
+    const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&v<=today&&Number.isFinite(Date.parse(v));
+    const meet=validDate(res.meet)&&res.meet!==S.meet?res.meet:'';
+    const love=validDate(res.love)&&res.love!==S.love?res.love:'';
+    const stories=(Array.isArray(res.stories)?res.stories:[]).filter(x=>x&&typeof x.title==='string'&&x.title.trim()&&typeof x.body==='string'&&x.body.trim()).map(x=>({
+      title:x.title.trim().slice(0,30),
+      body:x.body.trim().slice(0,1200),
+      day:validDate(x.day)?x.day:todayNow(),
+      kind:['回忆','推测','创作'].includes(x.kind)?x.kind:'回忆',
+      ann:Boolean(x.ann),
+      k:['信','歌','历','星'].includes(x.k)?x.k:'信'
+    }));
+    const jots=(Array.isArray(res.jots)?res.jots:[]).map(x=>typeof x==='string'?x:(x&&typeof x.text==='string'?x.text:'')).map(s=>s.trim()).filter(s=>s&&s.length<=280);
+    const marks=(Array.isArray(res.marks)?res.marks:[]).filter(m=>m&&typeof m.title==='string'&&m.title.trim()).map((m,idx)=>({
+      k:resolveSticker(m.icon||'信'),
+      t:m.title.trim().slice(0,16),
+      s:String(m.note||m.s||'').trim().slice(0,160),
+      x:Number.isFinite(+m.x)?Math.max(12,Math.min(88,+m.x)):(20+(idx*17)%65),
+      y:Number.isFinite(+m.y)?Math.max(45,Math.min(85,+m.y)):(58+(idx*9)%24),
+      scale:Number.isFinite(+m.scale)?Math.max(0.7,Math.min(1.5,+m.scale)):1,
+      suggested:true,creative:true,link:''
+    }));
+    if(!meet&&!love&&!stories.length&&!jots.length&&!marks.length){
+      box.textContent='这次没有发现需要补充的新记录，你可以勾选更多上下文或填写线索重试。';
+      return;
+    }
+    _pullAllResult={meet,love,stories,jots,marks};
+    box.textContent=`拉取完成：日期 ${(meet?1:0)+(love?1:0)} 项 · 故事 ${stories.length} 条 · 随手记 ${jots.length} 条 · 锚点 ${marks.length} 个`;
+    let out='<div class="label">勾选要收进「我们的日子」的内容</div>';
+    if(meet)out+=`<label class="pull-item"><input type="checkbox" data-pa="meet" checked><div class="pull-item-body"><b>相识日期：${esc(meet)}</b></div></label>`;
+    if(love)out+=`<label class="pull-item"><input type="checkbox" data-pa="love" checked><div class="pull-item-body"><b>恋爱/纪念日：${esc(love)}</b></div></label>`;
+    stories.forEach((st,i)=>{
+      out+=`<label class="pull-item"><input type="checkbox" data-pa="story" data-i="${i}" checked><div class="pull-item-body"><b>手账 · ${esc(st.title)}</b><small>${esc(st.day)} · ${esc(st.kind)}${st.ann?' · 每年纪念':''}</small><div>${esc(st.body.slice(0,120))}${st.body.length>120?'…':''}</div></div></label>`;
+    });
+    jots.forEach((jt,i)=>{
+      out+=`<label class="pull-item"><input type="checkbox" data-pa="jot" data-i="${i}" checked><div class="pull-item-body"><b>随手记</b><div>${esc(jt)}</div></div></label>`;
+    });
+    marks.forEach((mk,i)=>{
+      out+=`<label class="pull-item"><input type="checkbox" data-pa="mark" data-i="${i}" checked><div class="pull-item-body"><b>锚点 · ${esc(mk.t)}（${esc(mk.k)}）</b><div>${esc(mk.s)}</div></div></label>`;
+    });
+    out+=button('全部收进我们的日子','applyPullAll()','primary full');
+    previewBox.innerHTML=out;
+    previewBox.scrollIntoView({block:'nearest'});
+  }catch(e){
+    box.textContent='拉取失败：'+e.message;
+  }
+}
+async function applyPullAll(){
+  if(!_pullAllResult)return;
+  const r=_pullAllResult, previewBox=$('#pullAllPreview');
+  let added=0;
+  if(previewBox?.querySelector('[data-pa="meet"]')?.checked && r.meet){S.meet=r.meet;added++;}
+  if(previewBox?.querySelector('[data-pa="love"]')?.checked && r.love){S.love=r.love;added++;}
+  previewBox?.querySelectorAll('[data-pa="story"]:checked').forEach(cb=>{
+    const st=r.stories[+cb.dataset.i];
+    if(!st)return;
+    if(!S.items.some(it=>it.day===st.day&&it.t===st.title)){
+      S.items.unshift({id:crypto.randomUUID(),day:st.day,t:st.title,s:st.body,a:'她',k:st.k,ann:st.ann,v:st.kind==='回忆',verified:st.kind==='回忆',ai:st.kind,fiction:st.kind!=='回忆'});
+      added++;
+    }
+  });
+  previewBox?.querySelectorAll('[data-pa="mark"]:checked').forEach(cb=>{
+    const mk=r.marks[+cb.dataset.i];
+    if(!mk)return;
+    if(!S.marks.some(m=>m.t===mk.t&&m.s===mk.s)){
+      S.marks.push({...mk});
+      added++;
+    }
+  });
+  const chosenJots=[];
+  previewBox?.querySelectorAll('[data-pa="jot"]:checked').forEach(cb=>{
+    const jt=r.jots[+cb.dataset.i];
+    if(jt)chosenJots.push(jt);
+  });
+  for(const jt of chosenJots){
+    if(HOST_BRIDGE){
+      try{await HOST_BRIDGE.writeJot(jt,true,null);added++;}catch{}
+    }else{
+      S.jots.unshift({text:jt,her:true,day:todayNow(),time:new Date().toTimeString().slice(0,5)});
+      added++;
+    }
+  }
+  if(HOST_BRIDGE)try{await refreshJots();}catch{}
+  _pullAllResult=null;
+  save(added?`已一次性收进 ${added} 条记录`:'没有新增条目');
+}
+
 function refresh(force=false){let date=todayNow(),k=clock();if(today!==date||lastClock!==k||force){today=date;lastClock=k;scene();if(tab!==3)journal()}}
 setInterval(refresh,30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){refresh(true);if(d.open&&$('#live'))preview()}})
 d.addEventListener('close',()=>document.body.dataset.theme=S.theme)

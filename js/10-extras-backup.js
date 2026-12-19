@@ -1326,6 +1326,217 @@ function mergeVoiceConfigPreservingSecrets(incoming, current) {
     return next;
 }
 
+
+const OUR_DAYS_BACKUP_PREFIXES = ['mx.days.v5.pd.1.', 'mx.days.v5.thumb.', 'mx.jots.'];
+const OUR_DAYS_CUSTOM_DB_NAME = 'mx_our_days_custom_assets_v1';
+const OUR_DAYS_CUSTOM_FB_KEY = 'mx_our_days_custom_assets_fb_v1';
+
+function isOurDaysLsKey(key) {
+    return typeof key === 'string' && (key === 'mx.days.v5.pd.1' || OUR_DAYS_BACKUP_PREFIXES.some(p => key.startsWith(p)));
+}
+
+function isWeChatPrefLsKey(key) {
+    return typeof key === 'string' && key.startsWith('mouxi_wx_');
+}
+
+async function readOurDaysCustomAssetsBackup() {
+    let loaded = null;
+    try {
+        if (typeof indexedDB !== 'undefined') {
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(OUR_DAYS_CUSTOM_DB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const dbInst = req.result;
+                    if (!dbInst.objectStoreNames.contains('kv')) dbInst.createObjectStore('kv');
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                loaded = await new Promise((resolve, reject) => {
+                    const tx = idb.transaction('kv', 'readonly');
+                    const r = tx.objectStore('kv').get('lib');
+                    r.onsuccess = () => resolve(r.result || null);
+                    r.onerror = () => reject(r.error);
+                });
+            } finally {
+                try { idb.close(); } catch {}
+            }
+        }
+    } catch {}
+    if (!loaded) {
+        try { loaded = JSON.parse(localStorage.getItem(OUR_DAYS_CUSTOM_FB_KEY) || 'null'); } catch {}
+    }
+    if (!isPlainPluginRecord(loaded)) return null;
+    const normalized = {
+        hair: Array.isArray(loaded.hair) ? loaded.hair : [],
+        clothes: Array.isArray(loaded.clothes) ? loaded.clothes : [],
+        acc: Array.isArray(loaded.acc) ? loaded.acc : [],
+        sticker: Array.isArray(loaded.sticker) ? loaded.sticker : []
+    };
+    const total = normalized.hair.length + normalized.clothes.length + normalized.acc.length + normalized.sticker.length;
+    return total > 0 ? JSON.parse(JSON.stringify(normalized)) : null;
+}
+
+async function writeOurDaysCustomAssetsBackup(lib, { clearIfNull = false } = {}) {
+    if (!isPlainPluginRecord(lib)) {
+        if (!clearIfNull) return { ok: true };
+        try {
+            if (typeof indexedDB !== 'undefined') {
+                const idb = await new Promise((resolve, reject) => {
+                    const req = indexedDB.open(OUR_DAYS_CUSTOM_DB_NAME, 1);
+                    req.onupgradeneeded = () => {
+                        const dbInst = req.result;
+                        if (!dbInst.objectStoreNames.contains('kv')) dbInst.createObjectStore('kv');
+                    };
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => reject(req.error);
+                });
+                try {
+                    await new Promise((resolve, reject) => {
+                        const tx = idb.transaction('kv', 'readwrite');
+                        tx.objectStore('kv').delete('lib');
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = () => reject(tx.error);
+                    });
+                } finally {
+                    try { idb.close(); } catch {}
+                }
+            }
+        } catch (e) { console.warn('清理我们的日子自定义素材失败:', e); }
+        try { localStorage.removeItem(OUR_DAYS_CUSTOM_FB_KEY); } catch {}
+        return { ok: true };
+    }
+    const clean = {
+        hair: Array.isArray(lib.hair) ? lib.hair : [],
+        clothes: Array.isArray(lib.clothes) ? lib.clothes : [],
+        acc: Array.isArray(lib.acc) ? lib.acc : [],
+        sticker: Array.isArray(lib.sticker) ? lib.sticker : []
+    };
+    let idbErr = null;
+    try {
+        if (typeof indexedDB !== 'undefined') {
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(OUR_DAYS_CUSTOM_DB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const dbInst = req.result;
+                    if (!dbInst.objectStoreNames.contains('kv')) dbInst.createObjectStore('kv');
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                await new Promise((resolve, reject) => {
+                    const tx = idb.transaction('kv', 'readwrite');
+                    tx.objectStore('kv').put(clean, 'lib');
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                });
+                return { ok: true };
+            } finally {
+                try { idb.close(); } catch {}
+            }
+        }
+    } catch (e) { idbErr = e; }
+    try {
+        localStorage.setItem(OUR_DAYS_CUSTOM_FB_KEY, JSON.stringify(clean));
+        return { ok: true };
+    } catch (e) {
+        return { ok: false, error: e || idbErr || new Error('本地存储空间不足') };
+    }
+}
+
+async function collectOurDaysBackupState() {
+    const ls = {};
+    let count = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!isOurDaysLsKey(k)) continue;
+        const raw = localStorage.getItem(k);
+        if (raw === null) continue;
+        try { ls[k] = JSON.parse(raw); } catch { ls[k] = raw; }
+        count++;
+    }
+    const customAssets = await readOurDaysCustomAssetsBackup();
+    if (!count && !customAssets) return null;
+    return { ls, customAssets };
+}
+
+async function applyOurDaysBackupState(state, { clearMissing = false } = {}) {
+    const incomingLs = isPlainPluginRecord(state?.ls) ? state.ls : {};
+    const failures = [];
+    if (clearMissing) {
+        const toRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (isOurDaysLsKey(k) && !Object.prototype.hasOwnProperty.call(incomingLs, k)) {
+                toRemove.push(k);
+            }
+        }
+        for (const k of toRemove) {
+            try { localStorage.removeItem(k); } catch {}
+        }
+    }
+    for (const [k, v] of Object.entries(incomingLs)) {
+        if (!isOurDaysLsKey(k)) continue;
+        try {
+            if (v === null || v === undefined) {
+                if (clearMissing) localStorage.removeItem(k);
+            } else {
+                localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+            }
+        } catch (e) {
+            console.warn('恢复我们的日子 localStorage 失败:', k, e);
+            failures.push('手账/装扮数据');
+        }
+    }
+    const assetRes = await writeOurDaysCustomAssetsBackup(state?.customAssets || null, { clearIfNull: clearMissing });
+    if (assetRes && !assetRes.ok) {
+        console.warn('恢复我们的日子自定义像素素材失败:', assetRes.error);
+        failures.push('自定义像素素材');
+    }
+    if (failures.length && typeof showToast === 'function') {
+        const uniq = [...new Set(failures)];
+        showToast(`注意：我们的日子有部分内容恢复失败（${uniq.join('、')}），可能超出本地存储容量`);
+    }
+    return { ok: failures.length === 0, failures };
+}
+
+function collectWeChatPrefsBackupState() {
+    const prefs = {};
+    let count = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!isWeChatPrefLsKey(k)) continue;
+        const val = localStorage.getItem(k);
+        if (typeof val === 'string') {
+            prefs[k] = val;
+            count++;
+        }
+    }
+    return count > 0 ? prefs : null;
+}
+
+function applyWeChatPrefsBackupState(state, { clearMissing = false } = {}) {
+    const incoming = isPlainPluginRecord(state) ? state : {};
+    if (clearMissing) {
+        const toRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (isWeChatPrefLsKey(k) && !Object.prototype.hasOwnProperty.call(incoming, k)) {
+                toRemove.push(k);
+            }
+        }
+        for (const k of toRemove) {
+            try { localStorage.removeItem(k); } catch {}
+        }
+    }
+    for (const [k, v] of Object.entries(incoming)) {
+        if (!isWeChatPrefLsKey(k) || typeof v !== 'string') continue;
+        try { localStorage.setItem(k, v); } catch {}
+    }
+}
+
 async function collectPluginBackupData() {
     let sharedMusic = readPluginJsonFromLs(PLUGIN_BACKUP_KEYS.sharedMusicLs);
     if (!sharedMusic && typeof dexieDB !== 'undefined' && dexieDB.globalSettings) {
@@ -1361,11 +1572,16 @@ async function collectPluginBackupData() {
         } catch (e) {}
     }
 
+    const ourDays = await collectOurDaysBackupState();
+    const wechatPrefs = collectWeChatPrefsBackupState();
+
     return {
         sharedMusic: sharedMusic || null,
         systemSchedule: systemSchedule || null,
         cycleTracker: cycleTracker || null,
-        voiceSettings: hasVoice ? voiceSettings : null
+        voiceSettings: hasVoice ? voiceSettings : null,
+        ourDays: ourDays || null,
+        wechatPrefs: wechatPrefs || null
     };
 }
 
@@ -1379,8 +1595,10 @@ function normalizePluginBackupData(source) {
     const cycleTracker = isPlainPluginRecord(raw.cycleTracker) ? raw.cycleTracker
         : (isPlainPluginRecord(source.cycleTrackerState) ? source.cycleTrackerState : null);
     const voiceSettings = isPlainPluginRecord(raw.voiceSettings) ? raw.voiceSettings : null;
-    if (!sharedMusic && !systemSchedule && !cycleTracker && !voiceSettings) return null;
-    return { sharedMusic, systemSchedule, cycleTracker, voiceSettings };
+    const ourDays = isPlainPluginRecord(raw.ourDays) ? raw.ourDays : null;
+    const wechatPrefs = isPlainPluginRecord(raw.wechatPrefs) ? raw.wechatPrefs : null;
+    if (!sharedMusic && !systemSchedule && !cycleTracker && !voiceSettings && !ourDays && !wechatPrefs) return null;
+    return { sharedMusic, systemSchedule, cycleTracker, voiceSettings, ourDays, wechatPrefs };
 }
 
 function preparePluginGlobalSettingsRows(pluginData) {
@@ -1445,6 +1663,16 @@ async function applyPluginLocalStorage(pluginData, { preserveSecrets = false } =
                 localStorage.setItem(key, JSON.stringify(next));
             } catch (e) { console.warn('恢复语音设置 localStorage 失败:', key, e); }
         }
+    }
+    if (isPlainPluginRecord(pluginData.ourDays)) {
+        try {
+            await applyOurDaysBackupState(pluginData.ourDays, { clearMissing: false });
+        } catch (e) { console.warn('恢复我们的日子数据失败:', e); }
+    }
+    if (isPlainPluginRecord(pluginData.wechatPrefs)) {
+        try {
+            applyWeChatPrefsBackupState(pluginData.wechatPrefs, { clearMissing: false });
+        } catch (e) { console.warn('恢复微信插件设置失败:', e); }
     }
 }
 
@@ -3781,6 +4009,27 @@ const backupSnapshot = (() => {
                 ? value
                 : localFields(value, readPluginAdapterJson(SNAPSHOT_PLUGIN_KEYS.cycleTrackerLs, '生理期与心情'), { scoped: true, merge: true });
             localStorage.setItem(SNAPSHOT_PLUGIN_KEYS.cycleTrackerLs, JSON.stringify(next));
+        }
+    });
+
+    // Our Days (pixel doll outfits, scenes, anchors, stories, lookSummary, jot prefs & custom assets)
+    register('our-days', {
+        capture: async () => await collectOurDaysBackupState(),
+        validate: value => value === null || (record(value)
+            && (value.ls === undefined || record(value.ls))
+            && (value.customAssets === undefined || value.customAssets === null || record(value.customAssets))),
+        apply: async (value, { localFull = false } = {}) => {
+            await applyOurDaysBackupState(value, { clearMissing: localFull });
+        }
+    });
+
+    // WeChat plugin UI preferences (e.g. ETA display toggle)
+    register('wechat-prefs', {
+        capture: () => collectWeChatPrefsBackupState(),
+        validate: value => value === null || (record(value)
+            && Object.entries(value).every(([k, v]) => isWeChatPrefLsKey(k) && typeof v === 'string')),
+        apply: (value, { localFull = false } = {}) => {
+            applyWeChatPrefsBackupState(value, { clearMissing: localFull });
         }
     });
 

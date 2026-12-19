@@ -137,7 +137,11 @@
             annotations,
             risky,
             enabled: wasNonRisky ? false : (typeof obj.enabled === 'boolean' ? obj.enabled : !risky),
-            confirmBeforeRun: wasNonRisky ? true : (typeof obj.confirmBeforeRun === 'boolean' ? obj.confirmBeforeRun : risky)
+            confirmBeforeRun: wasNonRisky ? true : (typeof obj.confirmBeforeRun === 'boolean' ? obj.confirmBeforeRun : risky),
+            restrictChars: Boolean(obj.restrictChars),
+            allowedCharIds: Array.isArray(obj.allowedCharIds)
+                ? Array.from(new Set(obj.allowedCharIds.map(String).filter(Boolean)))
+                : []
         };
     }
 
@@ -558,7 +562,11 @@
                         annotations,
                         risky,
                         enabled: upgradedToRisky ? false : (prev ? Boolean(prev.enabled) : !risky),
-                        confirmBeforeRun: upgradedToRisky ? true : (prev ? Boolean(prev.confirmBeforeRun) : risky)
+                        confirmBeforeRun: upgradedToRisky ? true : (prev ? Boolean(prev.confirmBeforeRun) : risky),
+                        restrictChars: prev ? Boolean(prev.restrictChars) : false,
+                        allowedCharIds: (prev && Array.isArray(prev.allowedCharIds))
+                            ? Array.from(new Set(prev.allowedCharIds.map(String).filter(Boolean)))
+                            : []
                     };
                 });
 
@@ -586,12 +594,22 @@
         return state.allowedCharIds.includes(String(chat.id));
     }
 
-    function getEnabledToolsCatalog() {
+    function isToolAllowedForChat(tool, chat) {
+        if (!isChatAllowed(chat)) return false;
+        if (!tool || !tool.enabled) return false;
+        if (!tool.restrictChars) return true;
+        const cid = String(chat?.id || '');
+        if (!cid) return false;
+        return Array.isArray(tool.allowedCharIds) && tool.allowedCharIds.includes(cid);
+    }
+
+    function getEnabledToolsCatalog(chat) {
         const items = [];
         for (const srv of state.servers) {
             if (!srv.enabled || !srv.url) continue;
             for (const tool of (srv.tools || [])) {
                 if (!tool.enabled) continue;
+                if (chat !== undefined && !isToolAllowedForChat(tool, chat)) continue;
                 items.push({ server: srv, tool });
             }
         }
@@ -642,7 +660,7 @@
 
     function prepareChatContext(chat, historySlice, mcpRound) {
         if (!isChatAllowed(chat)) return '';
-        const catalog = getEnabledToolsCatalog();
+        const catalog = getEnabledToolsCatalog(chat);
         if (!catalog.length) return '';
 
         const round = mcpRound || {};
@@ -900,6 +918,20 @@
                         reason: '该工具未在权限列表里开启，已拦截执行'
                     };
                 }
+                if (tool.restrictChars) {
+                    const cid = String(chat?.id || '');
+                    const allowedList = Array.isArray(tool.allowedCharIds) ? tool.allowedCharIds : [];
+                    if (!cid || !allowedList.includes(cid)) {
+                        return {
+                            blocked: true,
+                            serverId: server.id,
+                            serverName: server.name,
+                            toolName,
+                            arguments: args,
+                            reason: '该工具仅限指定角色使用，当前角色无权调用'
+                        };
+                    }
+                }
                 return {
                     blocked: false,
                     configVersion: versionOf(server),
@@ -1052,6 +1084,9 @@
             const tl = (srv.tools || []).find(t => t.name === callReq.tool?.name && t.enabled);
             if (!tl) {
                 return { ok: false, fatal: false, reason: '该 MCP 工具已被关闭，已中止调用' };
+            }
+            if (tl.restrictChars && (!charId || !Array.isArray(tl.allowedCharIds) || !tl.allowedCharIds.includes(charId))) {
+                return { ok: false, fatal: false, reason: '该工具仅限指定角色使用，当前角色无权调用' };
             }
             return { ok: true, server: srv, tool: tl };
         };
@@ -1490,6 +1525,60 @@
                 font-size: 12px;
                 color: #4b5563;
             }
+            .mx-mcp-tool-chars {
+                margin-top: 8px;
+                padding: 8px 10px;
+                border-radius: 10px;
+                background: #ffffff;
+                border: 1px solid rgba(0, 0, 0, 0.06);
+            }
+            .mx-mcp-tool-chars-title {
+                font-size: 11px;
+                color: #6b7280;
+                margin-bottom: 6px;
+                line-height: 1.4;
+            }
+            .mx-mcp-tool-chars-list {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px;
+            }
+            .mx-mcp-char-chip {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                padding: 4px 9px;
+                border-radius: 999px;
+                font-size: 12px;
+                background: #f3f4f6;
+                color: #1d1d1f;
+                cursor: pointer;
+                user-select: none;
+                border: 1px solid rgba(0, 0, 0, 0.06);
+            }
+            .mx-mcp-char-chip input {
+                margin: 0;
+                accent-color: #1d1d1f;
+            }
+            .mx-mcp-char-chip.checked {
+                background: #1d1d1f;
+                color: #ffffff;
+                border-color: #1d1d1f;
+            }
+            .mx-mcp-char-chip.checked input {
+                accent-color: #ffffff;
+            }
+            .mx-mcp-char-chip.muted {
+                opacity: 0.58;
+            }
+            .mx-mcp-char-chip-tag {
+                font-size: 10px;
+                opacity: 0.78;
+            }
+            .mx-mcp-badge.restrict {
+                background: #eef2ff;
+                color: #4338ca;
+            }
             .mx-mcp-check-inline {
                 display: inline-flex;
                 align-items: center;
@@ -1857,7 +1946,36 @@
                             </div>
                         </div>
                     `;
+                    const allChars = (typeof db !== 'undefined' && Array.isArray(db?.characters)) ? db.characters : [];
                     tools.forEach(tool => {
+                        const toolAllowedIds = Array.isArray(tool.allowedCharIds) ? tool.allowedCharIds : [];
+                        let restrictBoxHtml = '';
+                        if (tool.restrictChars) {
+                            let chipsHtml = '';
+                            if (!allChars.length) {
+                                chipsHtml = `<div class="mx-mcp-desc" style="margin:0;">暂无可选角色</div>`;
+                            } else {
+                                chipsHtml = `<div class="mx-mcp-tool-chars-list">` + allChars.map(c => {
+                                    const cid = String(c.id || '');
+                                    const cname = c.remarkName || c.name || '未命名角色';
+                                    const isChecked = toolAllowedIds.includes(cid);
+                                    const hasTopAuth = state.globalAllowAllChars || state.allowedCharIds.includes(cid);
+                                    return `
+                                        <label class="mx-mcp-char-chip ${isChecked ? 'checked' : ''} ${hasTopAuth ? '' : 'muted'}">
+                                            <input type="checkbox" data-act="toggle-tool-char" data-id="${escHtml(srv.id)}" data-tool="${escHtml(tool.name)}" data-cid="${escHtml(cid)}" ${isChecked ? 'checked' : ''}>
+                                            <span>${escHtml(cname)}</span>
+                                            ${hasTopAuth ? '' : '<span class="mx-mcp-char-chip-tag">未开角色授权</span>'}
+                                        </label>
+                                    `;
+                                }).join('') + `</div>`;
+                            }
+                            restrictBoxHtml = `
+                                <div class="mx-mcp-tool-chars">
+                                    <div class="mx-mcp-tool-chars-title">选择可使用该工具的角色（需同时在「角色授权」中已开启，否则不生效）：</div>
+                                    ${chipsHtml}
+                                </div>
+                            `;
+                        }
                         html += `
                             <div class="mx-mcp-tool-item">
                                 <div class="mx-mcp-tool-head">
@@ -1865,6 +1983,7 @@
                                         <div class="mx-mcp-tool-name">
                                             ${escHtml(tool.name)}
                                             <span class="mx-mcp-badge ${tool.risky ? 'risky' : 'safe'}">${tool.risky ? '写操作/敏感' : '只读'}</span>
+                                            ${tool.restrictChars ? `<span class="mx-mcp-badge restrict">限 ${toolAllowedIds.length} 个角色</span>` : ''}
                                         </div>
                                         <div class="mx-mcp-desc">${escHtml(tool.description || '无工具说明')}</div>
                                     </div>
@@ -1875,11 +1994,18 @@
                                 </div>
                                 <div class="mx-mcp-tool-opts">
                                     <span>参数：${escHtml(summarizeSchema(tool.inputSchema).slice(0, 64))}</span>
-                                    <label class="mx-mcp-check-inline">
-                                        <input type="checkbox" data-act="toggle-confirm" data-id="${escHtml(srv.id)}" data-tool="${escHtml(tool.name)}" ${tool.confirmBeforeRun ? 'checked' : ''}>
-                                        执行前弹窗确认
-                                    </label>
+                                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                                        <label class="mx-mcp-check-inline">
+                                            <input type="checkbox" data-act="toggle-confirm" data-id="${escHtml(srv.id)}" data-tool="${escHtml(tool.name)}" ${tool.confirmBeforeRun ? 'checked' : ''}>
+                                            执行前弹窗确认
+                                        </label>
+                                        <label class="mx-mcp-check-inline">
+                                            <input type="checkbox" data-act="toggle-tool-restrict" data-id="${escHtml(srv.id)}" data-tool="${escHtml(tool.name)}" ${tool.restrictChars ? 'checked' : ''}>
+                                            仅限指定角色
+                                        </label>
+                                    </div>
                                 </div>
+                                ${restrictBoxHtml}
                             </div>
                         `;
                     });
@@ -2130,6 +2256,27 @@
                 tool.confirmBeforeRun = Boolean(input.checked);
                 saveState();
             }
+        } else if (act === 'toggle-tool-restrict') {
+            const srv = state.servers.find(s => s.id === input.dataset.id);
+            const tool = srv?.tools?.find(t => t.name === input.dataset.tool);
+            if (tool) {
+                tool.restrictChars = Boolean(input.checked);
+                if (!Array.isArray(tool.allowedCharIds)) tool.allowedCharIds = [];
+                saveState();
+                renderModal();
+            }
+        } else if (act === 'toggle-tool-char') {
+            const srv = state.servers.find(s => s.id === input.dataset.id);
+            const tool = srv?.tools?.find(t => t.name === input.dataset.tool);
+            const cid = String(input.dataset.cid || '');
+            if (tool && cid) {
+                const set = new Set(Array.isArray(tool.allowedCharIds) ? tool.allowedCharIds.map(String) : []);
+                if (input.checked) set.add(cid);
+                else set.delete(cid);
+                tool.allowedCharIds = Array.from(set);
+                saveState();
+                renderModal();
+            }
         } else if (act === 'toggle-all-chars') {
             state.globalAllowAllChars = Boolean(input.checked);
             saveState();
@@ -2164,7 +2311,7 @@
     }
 
     window.MouxiMcpHub = {
-        version: '20261220-01',
+        version: '20261220-02',
         open,
         close,
         prepareChatContext,

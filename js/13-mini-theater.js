@@ -193,6 +193,7 @@ async function saveAppearance(id, file) {
 
 function drawBody(body) { theaterReader.preview(text(body), work?.format); }
 function showWork(record) {
+ if(record?.id)try{localStorage.setItem('mouxi_wx_read.'+record.id,String(Date.now()))}catch{}
  work = record;
  if (!record) $('reader-menu').close();
  setPage(record ? 'reader' : 'library');
@@ -368,7 +369,7 @@ function extract(data,provider){if(data.error)throw new Error(text(data.error.me
 async function request(a,m,s,p,onChunk,signal){const opts={};if(s.sampling&&p){if(Number.isFinite(p.temperature))opts.temperature=p.temperature;if(Number.isFinite(p.topP))opts.topP=p.topP;}if(opts.temperature===undefined&&a.temperatureEnabled&&Number.isFinite(a.temperature))opts.temperature=a.temperature;let {endpoint,headers,requestBody}=buildChatApiRequest(a,m,opts);if(a.provider==='gemini'){if(s.stream)endpoint=endpoint.replace(':generateContent',':streamGenerateContent')+'&alt=sse';}else {requestBody.stream=!!s.stream;if(s.reasoning)requestBody.reasoning_effort=s.reasoning;}const r=await fetch(endpoint,{method:'POST',headers,body:JSON.stringify(requestBody),signal});if(!r.ok)throw new Error('API 请求失败（HTTP '+r.status+'）');const type=r.headers.get('content-type')||'';if(!type.includes('text/event-stream')&&!s.stream){const data=await r.json();onChunk(extract(data,a.provider));return;}if(type.includes('application/json')){const data=await r.json();for(const item of Array.isArray(data)?data:[data])onChunk(extract(item,a.provider));return;}if(!r.body)throw new Error('API 没有返回响应体');const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='',event=[],doneFlag=false;const eventEnd=()=>{if(!event.length)return;const v=event.join('\n');event=[];if(v==='[DONE]'){doneFlag=true;return;}onChunk(extract(JSON.parse(v),a.provider));};const line=l=>{if(!l.trim()){eventEnd();return;}if(l.startsWith('data:'))event.push(l.slice(5).trimStart());};try{while(!doneFlag){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});let i;while((i=buffer.indexOf('\n'))>=0){line(buffer.slice(0,i).replace(/\r$/,''));buffer=buffer.slice(i+1);}if(done){if(buffer)line(buffer);eventEnd();break;}}}finally{try{await reader.cancel();}catch{}}}
 async function generate(mode='new'){
  const id=roleId,c=char(id);if(!c||tasks.has(id))return;readDraft();const d=clone(draft),prior=work&&clone(work);const instruction=mode==='new'?d.instruction.trim():mode==='regenerate'?prior?.instruction:$('followup').value.trim();if(!instruction&&mode!=='continue')throw new Error('请输入创作指令');if(mode!=='new'&&!owned(id,prior))throw new Error('请先选择作品');
- const record={id:'work:'+uid(),kind:'work',characterId:id,title:mode==='new'?instruction.slice(0,32):prior.title+(mode==='continue'?' · 续篇':mode==='rewrite'?' · 改写':' · 重生成'),instruction:mode==='regenerate'?prior.instruction:instruction,body:mode==='continue'?prior.body+'\n\n':'',favorite:false,status:'running',updatedAt:Date.now(),parentId:prior?.id||null,format:mode==='new'?d.format:(prior?.format||'text'),revision:0};
+ const record={createdAt:Date.now(),id:'work:'+uid(),kind:'work',characterId:id,title:mode==='new'?instruction.slice(0,32):prior.title+(mode==='continue'?' · 续篇':mode==='rewrite'?' · 改写':' · 重生成'),instruction:mode==='regenerate'?prior.instruction:instruction,body:mode==='continue'?prior.body+'\n\n':'',favorite:false,status:'running',updatedAt:Date.now(),parentId:prior?.id||null,format:mode==='new'?d.format:(prior?.format||'text'),revision:0};
  const task={record,controller:new AbortController()};tasks.set(id,task);$('composer').close();$('reader-menu').close();showWork(record);status('正在准备上下文…');updateButtons();let token,saveChain=Promise.resolve(),lastSaved=0,lastPaint=0;const persist=()=>{const snapshot=clone(record);saveChain=saveChain.catch(()=>{}).then(()=>putOwned(snapshot));return saveChain;};
  try{await saveDraft(id,d);await loadGlobals();const s=clone(settings),p=presets.find(p=>p.id===d.preset);if(d.preset&&!p)throw new Error('所选预设已删除');const a=resolveApi(c,s);const ctx=await contextFor(c,d);const formatHint=record.format==='html'?'\n输出可单独渲染的 HTML 正文片段，使用语义化段落和标题，不加代码围栏。':record.format==='markdown'?'\n正文用 Markdown 排版。':'';const m=assemble(c,d,p,ctx,(instruction||'')+formatHint,mode==='continue'||mode==='rewrite'?prior.body:'',mode);await persist();if(task.controller.signal.aborted)throw new DOMException('Stopped','AbortError');if(window.MouxiAndroid?.beginManualGeneration){const t='theater-'+uid();if(window.MouxiAndroid.beginManualGeneration(t))token=t;}let received=false;const render=()=>{if(roleId===id&&work?.id===record.id&&visible()){drawBody(record.body);status('正在生成 · '+record.body.length+' 字');}};await request(a,m,s,p,chunk=>{if(!chunk)return;received=true;record.body+=chunk;record.updatedAt=Date.now();const now=Date.now();if(now-lastPaint>90){lastPaint=now;render();}if(now-lastSaved>1500){lastSaved=now;persist().catch(e=>{task.storageError=e;task.controller.abort();});}},task.controller.signal);if(!received)throw new Error('模型未返回正文');record.status='complete';}
  catch(e){record.status='partial';record.error=task.storageError?'保存失败：'+task.storageError.message:task.controller.signal.aborted?'已停止生成':e.message;if(roleId===id&&work?.id===record.id)status(record.error);}
@@ -914,6 +915,9 @@ function download(name,body,mime){const blob=new Blob([body],{type:mime});const 
 
 function mountPixelView(on) {
  on('back', async () => {
+  if(window.wxLibraryBack && currentPage()==='reader'){
+   const back=window.wxLibraryBack;window.wxLibraryBack=null;await flush();switchScreen('phone-screen');back();return;
+  }
   if (currentPage() === 'reader') {
    showLibrary();
    return;
@@ -1032,7 +1036,12 @@ function validateBackup(rows, ids) {
  });
 }
 async function prune(){const ids=new Set(await dexieDB.characters.toCollection().primaryKeys());await table().filter(r=>r.characterId&&!ids.has(r.characterId)).delete();await dexieDB.transaction('rw',table(),async()=>{const r=await table().get('role-pins');if(r){const saved=Array.isArray(r.data?.ids)?r.data.ids:[];const kept=[...new Set(saved)].filter(id=>ids.has(id));if(kept.length!==saved.length)await table().put({...r,data:{ids:kept},updatedAt:Date.now()});}});}
-window.MiniTheater={open:id=>run(()=>open(id)),refreshSettings,validateBackup,prune};
+window.MiniTheater={openRecord:async(id,rid)=>{
+ const record=await table().get(rid);
+ if(!owned(id,record)||!char(id))return showToast('作品已不存在');
+ await open(id);
+ if(roleId===id)showWork(record);
+},open:id=>run(()=>open(id)),refreshSettings,validateBackup,prune};
 if(typeof module!=='undefined')module.exports={parsePreset,assemble,extract,normalizePins,sortRoles};
 if(typeof document!=='undefined')bind();
 })();

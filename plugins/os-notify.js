@@ -104,6 +104,15 @@
     }
 
     function navigateToChatSafe(chatId, chatType = 'private') {
+        if(String(chatId).startsWith('wxrel:')){
+            let attempts=0;
+            const open=()=>{
+                const c=window.db?.characters?.find(x=>String(x.id)===chatId.slice(6));
+                if(c&&window.__mouxiFriendVerify)return window.__mouxiFriendVerify.timeline(c);
+                if(++attempts<30)setTimeout(open,250);
+            };
+            open();return;
+        }
         if (!chatId) return;
         try {
             if (typeof currentChatId !== 'undefined') currentChatId = chatId;

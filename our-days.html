@@ -1808,7 +1808,7 @@ function put(e,i){e.preventDefault();let x={...draft,t:val('title'),s:val('story
 if(x.ai&&x.v&&!x.verified)return warn("请先核实内容和日期，或关闭聊天可见")
 if(!x.t||(!x.s&&!x.ann))return warn('请填写标题和故事，纪念日可以只写标题。')
 if(S.items.some((it,j)=>j!==i&&it.day===x.day&&it.t===x.t))return warn('这一天已经有同名记录了。')
-if(i<0)S.items.unshift(x);else S.items[i]=x;tab=x.ann&&tab===1?1:0;q='';save('已收进你们的手账')}
+if(i<0)S.items.unshift({...x,createdAt:Date.now()});else S.items[i]=x;tab=x.ann&&tab===1?1:0;q='';save('已收进你们的手账')}
 function editJot(i=-1,her=false,text=''){
   const old=jotRows[i]
   if(old){her=old.her;text=old.text}
@@ -1947,7 +1947,7 @@ async function applyPullAll(){
     const st=r.stories[+cb.dataset.i];
     if(!st)return;
     if(!S.items.some(it=>it.day===st.day&&it.t===st.title)){
-      S.items.unshift({id:crypto.randomUUID(),day:st.day,t:st.title,s:st.body,a:'她',k:st.k,ann:st.ann,v:st.kind==='回忆',verified:st.kind==='回忆',ai:st.kind,fiction:st.kind!=='回忆'});
+      S.items.unshift({id:crypto.randomUUID(),createdAt:Date.now(),day:st.day,t:st.title,s:st.body,a:'她',k:st.k,ann:st.ann,v:st.kind==='回忆',verified:st.kind==='回忆',ai:st.kind,fiction:st.kind!=='回忆'});
       added++;
     }
   });

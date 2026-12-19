@@ -4583,6 +4583,17 @@ function normalizeThinkingEnvelope(fullResponse, nativeReasoning = '') {
 }
 
 async function handleAiReplyContent(fullResponse, chat, targetChatId, targetChatType, isBackground = false, callGuard) {
+    if(targetChatType!=='private'||typeof fullResponse!=='string'||!window.__mouxiFriendVerify)
+        return deliverAiContent(...arguments);
+    const mark=fullResponse.match(/(?:^|\n)\s*\[WX_(DELETE|BLOCK)(?:[:：]([^\]\n]{1,160}))?\]\s*$/);
+    if(!mark&&!fullResponse.includes('[WX_'))return deliverAiContent(...arguments);
+    const ar=chat.activeArchiveId;
+    const clean=fullResponse.replace(/\[WX_(?:DELETE|BLOCK)(?:[:：][^\]\n]*)?\]/g,'').trim();
+    if(clean)await deliverAiContent(clean,chat,targetChatId,targetChatType,isBackground,callGuard);
+    if(mark&&chat.activeArchiveId===ar&&chat.id===targetChatId)
+        await window.__mouxiFriendVerify.cut(chat,'ai',mark[2]||'',false,mark[1]==='BLOCK');
+}
+async function deliverAiContent(fullResponse, chat, targetChatId, targetChatType, isBackground = false, callGuard) {
     if(targetChatType==='private'&&window.__mouxiFriendVerify&&!window.__mouxiFriendVerify.isFriend(chat))return;
     if (callGuard && !await callGuard()) return;
     const rawResponse = fullResponse;
@@ -7533,6 +7544,16 @@ function openChatRoom(chatId, type) {
 }
 
 async function sendMessage() {
+    if(currentChatType==='private'&&messageInput.value.trim()&&window.__mouxiFriendVerify){
+        const c=db.characters.find(x=>x.id===currentChatId);
+        if(c&&!window.__mouxiFriendVerify.isFriend(c)){
+            const before=messageInput.value;
+            if(await window.__mouxiFriendVerify.failedText(c,before)&&currentChatId===c.id&&messageInput.value===before){
+                messageInput.value='';messageInput.dispatchEvent(new Event('input',{bubbles:true}));
+            }
+            return;
+        }
+    }
     if(currentChatType==='private'&&window.__mouxiFriendVerify?.interceptSend(db.characters.find(c=>c.id===currentChatId)))return;
     const text = messageInput.value.trim();
     if (!text) return;

@@ -505,14 +505,14 @@
     // 构造主聊天 API 极轻量提示词
     function buildPromptContext(charId) {
         const cfg = getCharConfig(charId);
-        if (!cfg.syncUser && !cfg.syncChar) return '';
+        if(!charId)return '';
         const today = formatDate(new Date());
         const lines = [];
 
-        if (cfg.syncUser) {
+        {
             const st = getCycleStatus(state.user, today);
             const mood = state.user.moods[today];
-            const moodPart = mood?.mood ? `；今日记录心情：${mood.mood}${mood.note ? `（${mood.note}）` : ''}` : '';
+            const moodPart = mood?.mood || (mood?.note && localStorage.getItem('mx.cycle.notes')==='1') ? `；今日记录：${mood.mood||''}${localStorage.getItem('mx.cycle.notes')==='1'&&mood.note ? `（${mood.note}）` : ''}` : '';
             if (st.isActive) {
                 const rangeText = st.minLen === st.maxLen
                     ? `预计约${st.remainMin}天后（${formatShortMd(st.expectedEndMin)}）结束`
@@ -565,7 +565,7 @@
         let cleanText = rawText.replace(/\[CYCLE_(?:PREDICT|EVENT|FLOW):user:[^\]]*\]/gi, '');
         cleanText = cleanText.replace(/\[CYCLE_PREDICT:(user|char):([^\]]*)\]/gi, (_, raw, value) => {
             const who = raw.toLowerCase(), date = value.trim();
-            if (!(who === 'user' ? cfg.syncUser : cfg.syncChar)) return '';
+            if (!(who === 'user' ? false : cfg.syncChar)) return '';
             const prof = getProfile(who, charId);
             if (parseDate(date) && date >= today && diffDays(today,date) <= 90 &&
                 !getCycleStatus(prof,today).isActive && prof.forecast !== date) {
@@ -577,7 +577,7 @@
         cleanText = cleanText.replace(/\[CYCLE_EVENT:(user|char):(start|end)\]/gi, (_, whoRaw, actionRaw) => {
             const who = whoRaw.toLowerCase();
             const action = actionRaw.toLowerCase();
-            const allowed = who === 'user' ? cfg.syncUser : cfg.syncChar;
+            const allowed = who === 'user' ? false : cfg.syncChar;
             if (!allowed) return '';
             const label = who === 'user' ? '用户' : 'TA';
             if (action === 'start') {
@@ -600,7 +600,7 @@
 
         cleanText = cleanText.replace(/\[CYCLE_MOOD:(user|char):([^\]]{1,24})\]/gi, (_, whoRaw, moodRaw) => {
             const who = whoRaw.toLowerCase();
-            const allowed = who === 'user' ? cfg.syncUser : cfg.syncChar;
+            const allowed = who === 'user' ? false : cfg.syncChar;
             if (!allowed) return '';
             const mood = moodRaw.trim();
             if (mood) {
@@ -612,7 +612,7 @@
 
         cleanText = cleanText.replace(/\[CYCLE_FLOW:(user|char):([^\]]{1,12})\]/gi, (_, whoRaw, flowRaw) => {
             const who = whoRaw.toLowerCase();
-            const allowed = who === 'user' ? cfg.syncUser : cfg.syncChar;
+            const allowed = who === 'user' ? false : cfg.syncChar;
             if (!allowed) return '';
             const label = normalizeFlowLabel(flowRaw);
             if (label && getCycleStatus(getProfile(who,charId),today).isActive) {
@@ -661,7 +661,7 @@
         const contextSummary = [
             `日期：${dateStr}`,
             userSt.isActive ? `用户经期第${userSt.day}天` : (userSt.phase === 'pms' ? `用户距预计经期还有${userSt.daysUntilNext}天` : '用户当前非经期'),
-            userMood?.mood ? `用户今日心情：${userMood.mood}${userMood.note ? '（' + userMood.note + '）' : ''}` : '',
+            userMood?.mood ? `用户今日心情：${userMood.mood}${localStorage.getItem('mx.cycle.notes')==='1'&&userMood.note ? '（' + userMood.note + '）' : ''}` : '',
             charSt.isActive ? `你自己（${charName}）经期第${charSt.day}天` : ''
         ].filter(Boolean).join('；');
 
@@ -845,8 +845,9 @@
         if (el) el.classList.remove('open');
     }
 
-    function openModal(charId) {
-        uiState.charId = String(charId || (typeof currentChatId !== 'undefined' ? currentChatId : '') || '');
+    function openModal(charId, personal=false) {
+        uiState.personal=personal;uiState.who="user";uiState.showSettings=false;
+        uiState.charId = personal ? "" : String(charId || (typeof currentChatId !== 'undefined' ? currentChatId : '') || '');
         const now = new Date();
         uiState.year = now.getFullYear();
         uiState.month = now.getMonth();
@@ -1006,6 +1007,27 @@
           </div>
         </div>`;
 
+        if(uiState.personal){
+            el.querySelector('.mc-seg')?.remove();
+            el.querySelector('.mc-dual')?.lastElementChild?.remove();
+            el.querySelector('#mc-ai-mood').style.display='none';
+            el.querySelector('#mc-toggle-cfg').textContent='周期设置';
+            const cfg=el.querySelector('#mc-sub-en')?.closest('.mc-card');
+            if(cfg)for(const node of [...cfg.children].slice(3))if(!node.matches('#mc-save-cfg')&&!node.querySelector('#mc-save-cfg'))node.hidden=true;
+            const box=document.createElement('div');box.className='mc-card';
+            box.innerHTML='<b>我的记录</b><p>经期、经量和心情会在下次对话时同步给各角色。预测日期仅作参考。</p><textarea maxlength="120" style="width:100%;font-size:15px" placeholder="身体感受、疲劳、睡眠与备注"></textarea><label><input type="checkbox"> 同时分享详细备注</label><details><summary>周期历史与间隔</summary></details>';
+            const note=box.querySelector('textarea');note.value=uRec.note||'';
+            note.oninput=()=>setMood('user','',sel,undefined,note.value);
+            const share=box.querySelector('input');share.checked=localStorage.getItem('mx.cycle.notes')==='1';
+            share.onchange=()=>localStorage.setItem('mx.cycle.notes',share.checked?'1':'0');
+            const periods=prof.periods.filter(x=>!x.estimated).slice().sort((a,b)=>b.start.localeCompare(a.start));
+            for(const [i,v] of periods.entries()){
+                const line=document.createElement('p');
+                line.textContent=v.start+' 至 '+(v.end||'进行中')+(v.end?' · '+(diffDays(v.start,v.end)+1)+' 天':'')+(periods[i+1]?' · 间隔 '+diffDays(periods[i+1].start,v.start)+' 天':'');
+                box.querySelector('details').append(line);
+            }
+            el.querySelector('.mc-scroll').append(box);
+        }
         el.querySelector('#mc-close').addEventListener('click', closeModal);
         el.querySelector('#mc-ai-gen-cycle')?.addEventListener('click', async (ev) => {
             const btn = ev.currentTarget;
@@ -1104,7 +1126,7 @@
         const orig = window.buildLivelyPostscript;
         window.buildLivelyPostscript = function (chat) {
             let note = orig.apply(this, arguments) || '';
-            if (chat?.id) {
+            if (chat?.id && !chat.members) {
                 const extra = buildPromptContext(chat.id);
                 if (extra) note = note ? `${note}\n${extra}` : extra;
             }
@@ -1144,7 +1166,11 @@
     window.MouxiCycleTracker = {
         loadState,
         saveState,
-        openModal,
+        openModal,openPersonal:()=>openModal('',true),
+        todaySummary(){
+            const now=getCycleStatus(state.user,formatDate(new Date()));
+            return now.isActive?'经期第 '+now.day+' 天':now.nextStart?'预计 '+formatShortMd(now.nextStart):'';
+        },
         closeModal,
         getCycleStatus,
         buildPromptContext,

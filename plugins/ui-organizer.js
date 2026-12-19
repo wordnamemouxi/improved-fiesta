@@ -413,7 +413,7 @@
                 <button id="mouxi-open-cycle-from-set" type="button" style="border:none;background:#f9eaee;color:#9e4b5e;border-radius:999px;padding:3px 9px;font-size:11px;cursor:pointer;">打开日历 ›</button>
             </div>
             <div style="display:flex;gap:14px;font-size:12px;color:#555;">
-                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-user-cb" ${cfg.syncUser ? 'checked' : ''}> 让 TA 了解我的记录</label>
+                <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-user-cb" checked disabled> 我的记录已全局同步</label>
                 <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="mouxi-sync-char-cb" ${cfg.syncChar ? 'checked' : ''}> 关联 TA 的日历</label>
             </div>`;
         card.querySelector('#mouxi-sync-user-cb').addEventListener('change', e => {

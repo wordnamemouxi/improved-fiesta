@@ -74,6 +74,7 @@
 
     const androidAlarms = new Map();
     function nextAutoTask(chat) {
+        if(chat&&window.__mouxiFriendVerify&&!window.__mouxiFriendVerify.isFriend(chat))return null;
         const ar=chat?.autoReply;
         if(!ar||(!ar.enabled&&!ar.smartEnabled))return null;
         const last=chat.history?.findLast(m=>!m.theaterReading)?.timestamp||0;
@@ -335,6 +336,12 @@
                 const job=async()=>{
                     inFlightPingIds.add(char.id);
                     const before=countAssistantMessages(char);
+                    const plannedReason=ar.nextPingReason||'定时消息';
+                    const logRun=()=>{
+                        const r=ar.runState;
+                        if(!r||r.status==='正在生成')return;
+                        ar.taskHistory=[{title:plannedReason,at:r.at,badge:r.status==='生成成功'?'已完成':'执行失败',detail:new Date(task.at).toLocaleString()+' · '+r.status+' · 尝试 '+r.attempts+' 次'},...(ar.taskHistory||[])].slice(0,200);
+                    };
                     const previous=ar.runState?.basis===task.basis?ar.runState:{attempts:0};
                     let freshness;
                     try {
@@ -359,14 +366,14 @@
                             ar.runState={basis:task.basis,status:error.message,category:error.category,attempts:attempt,at:Date.now(),
                                 terminal,retryAt:terminal?0:Date.now()+Math.min(5,attempt*2)*60000};
                         }
-                        await saveChatQuick(char);
+                        logRun();await saveChatQuick(char);
                     }catch(error){
                         if(char.autoReply!==ar||freshness&&!await freshness())return;
                         const info=window.classifyApiError?.(error)||{message:'后台执行异常',retryable:false};
                         const attempts=ar.runState?.basis===task.basis?ar.runState.attempts||1:1;
                         const terminal=!info.retryable||attempts>=3;
                         ar.runState={basis:task.basis,status:info.message,attempts,at:Date.now(),terminal,retryAt:terminal?0:Date.now()+120000};
-                        await saveChatQuick(char).catch(console.warn);
+                        logRun();await saveChatQuick(char).catch(console.warn);
                     }finally{
                         pendingReasonMap.delete(char.id);
                         inFlightPingIds.delete(char.id);
@@ -382,8 +389,10 @@
         window.checkAutoReply=wrapped;
     }
 
+    window.nextMouxiTask=nextAutoTask;
     window.runMouxiScheduledReply = async (chatId, token) => {
         try {
+            if(chatId.startsWith('wxrel:')){await window.__mouxiFriendVerify.alarm(chatId.slice(6),token);return}
             const chat=window.db?.characters?.find(item=>String(item.id)===chatId);
             const task=nextAutoTask(chat);
             if(task&&String(task.at)===token&&task.at<=Date.now())await window.checkAutoReply(chatId);
